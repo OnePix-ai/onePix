@@ -1,10 +1,11 @@
-import { requiredCreationMessages } from "./creation-context-history.js";
+import { optionalCreationEvidence, optionalCreationReplies, requiredCreationMessages } from "./creation-context-history.js";
 import { assertFocusedFeedbackRevision, feedbackFocusForState, projectProductionContinuation } from "./creation-feedback-scope.js";
 import {creationOperationOutcome} from "./creation-operation-outcome.js";
 import {CreationExecutionInputFailure} from "@onepix/agent-planning";
 import { isCollaborationAddress } from "@onepix/domain";
 import {CreationRecoveryTracker} from "./creation-recovery.js";
-import {CreationContextReads} from "./creation-context-reads.js";
+import {modelRateLimit, type CreationRateLimitPolicy} from "./creation-rate-limit.js";
+import {CreationContextReads, WorkspaceReadLocations} from "./creation-context-reads.js";
 import { creationContextCompactionInputSchema, creationContextCheckpointSchema, creationContextSummarySchema, type CreationContextCheckpointV1, type CreationJournalHeadV2 } from "@onepix/agent-contracts";
 import {CreationPhaseFeedbackRunner,type CreationPhaseFeedbackPort} from "./creation-phase-feedback.js";
 import { ProviderOperationError, providerLocalConfigurationIssueSchema } from "@onepix/model-ports";
@@ -100,6 +101,8 @@ export interface CreationRunnerDependencies {
   clock: { now(): Date };
   reserveToolCall?(input:{task_session_id:TaskSessionId;call_id:string;request_digest:string}):Promise<void>;
   maxNoProgressRetries?:number;
+  rateLimitPolicy?:CreationRateLimitPolicy;
+  modelId?:string;
   sleepForRecovery?(milliseconds:number,signal:AbortSignal):Promise<void>;
 }
 export interface CreationRunInput {
@@ -175,6 +178,7 @@ function compactRecoveryChatText(value:string) {
 async function history(journal: CreationJournalStore, id: TaskSessionId, conversationId?:string) {
   const recovery=new CreationRecoveryTracker();
   const contextReads=new CreationContextReads();
+  const workspaceReads=new WorkspaceReadLocations();
   const head = await journal.readHead(id); const c = head?.continuation;
   const conversation = c?.conversation;
   const currentReview = conversation?.conversation_id === conversationId && conversation?.binding.phase !== "working"
@@ -216,6 +220,7 @@ async function history(journal: CreationJournalStore, id: TaskSessionId, convers
     // Maintenance has its own recovery chain; its failures cannot exhaust the
     // outer work or a later user conversation. Cumulative quotas remain shared.
     if(("conversation_id" in p?p.conversation_id:undefined)===conversationId)recovery.accept(event);
+    else if(p.type==="user.message" || p.type==="control.notice"&&p.restart_recovery===true)recovery.clearRateLimit();
     if(p.type==="context.compaction.request")compactionRequests.set(event.event_id,p.history_digest);
     if(p.type==="context.compaction.failure"&&p.reason!=="context_changed"){const key=compactionRequests.get(p.request_event_id);if(key)failedCompactions.set(key,{unknown:p.unknown,sequence:event.sequence});}
     if(p.type==="context.compaction.completed"){
@@ -296,6 +301,7 @@ async function history(journal: CreationJournalStore, id: TaskSessionId, convers
     // restarts cannot reset the cap or any cumulative execution budget.
     if(p.type==="application.receipt"&&("conversation_id" in p?p.conversation_id:undefined)===conversationId){outputRepair=undefined;repairRequest=undefined;feedbackPending=false;}
     if (p.type === "model.request") pendingCatalogRequest = { id: event.event_id, revision: p.resource_catalog.through_revision };
+    workspaceReads.accept(event);
     if (p.type === "model.decision" && p.request_event_id === pendingCatalogRequest?.id) acknowledgedCatalogRevision = pendingCatalogRequest.revision;
     if (p.type === "model.decision") currentTool = p.decision.type === "command" ? p.decision.tool : { id: "creation.application", version: "1.0.0" };
     if (p.type === "action.intent") { operationTools.set(p.operation_id, currentTool); operationSequences.set(p.operation_id, event.sequence); }
@@ -326,7 +332,7 @@ async function history(journal: CreationJournalStore, id: TaskSessionId, convers
       recentBytes -= size(oldest.shift()!);
     }
   });
-  return { events: [...essential.values(), ...[...recent.values()].flat()].sort((a,b) => a.sequence - b.sequence), operationTools, operationSequences, acknowledgedCatalogRevision, latestUser, precedingReply, planningObservation, trustedSequence, outputRepair, feedbackPending, checkpoint, failedCompactions, providerContextRetries, contextRetryPending,rejectedContextBytes,contextRetryStop,recovery,contextReadObservations:contextReads.observations(),priorRecoveryChat:[...recoveryChat.values()] };
+  return { events: [...essential.values(), ...[...recent.values()].flat()].sort((a,b) => a.sequence - b.sequence), operationTools, operationSequences, workspaceReads, acknowledgedCatalogRevision, latestUser, precedingReply, planningObservation, trustedSequence, outputRepair, feedbackPending, checkpoint, failedCompactions, providerContextRetries, contextRetryPending,rejectedContextBytes,contextRetryStop,recovery,contextReadObservations:contextReads.observations(),priorRecoveryChat:[...recoveryChat.values()] };
 }
 /** Used inside the trusted deterministic-media adapter, never accepts a replacement model payload. */
 export async function resolveCreationOperationPayload(journal: CreationJournalStore, sessions: CreationSessionService, taskSessionId: TaskSessionId, operationId: string) {
@@ -557,7 +563,7 @@ export class CreationRunner {
     }
     throw new Error("invalid_action");
   }
-  private async compactHistory(input: ExecutionInput, state: CreationStateV2, head: CreationJournalHeadV2, retained: Awaited<ReturnType<typeof history>>, recentUserLimit=8): Promise<"compacted"|"changed"|"unavailable"|"unknown"|"failed"> {
+  private async compactHistory(input: ExecutionInput, state: CreationStateV2, head: CreationJournalHeadV2, retained: Awaited<ReturnType<typeof history>>, recentUserLimit=8): Promise<"compacted"|"changed"|"unavailable"|"unknown"|"failed"|"rate_limited"> {
     if(!this.#d.decisions.summarizeContext)return "unavailable";
     if(head.continuation?.unknown_compaction)return "unknown";
     const messages=retained.events.filter(e=>e.payload.type==="user.message");
@@ -644,9 +650,14 @@ export class CreationRunner {
       const known=!invoked||received||error instanceof ProviderOperationError&&["CONFIG_INVALID","CAPABILITY_UNAVAILABLE","AUTHENTICATION_FAILED","PERMISSION_DENIED","RATE_LIMITED","QUOTA_EXCEEDED","UPSTREAM_REJECTED","OUTPUT_INVALID","OUTPUT_REJECTED"].includes(error.failure.code)||error instanceof CreationSessionError;
       if(lane?.active_compaction?.event_id===request.event_id){
         if(known)await settle();
+        const limit = !received && error instanceof ProviderOperationError && error.failure.code==="RATE_LIMITED"
+          ? modelRateLimit({failure:error.failure,modelId:this.#d.modelId,policy:this.#d.rateLimitPolicy,
+            canRetry:false,attempt:1,inputTokens:0,now:this.#d.clock.now()}) : undefined;
         await this.append(input.task_session_id,{type:"context.compaction.failure",...run,request_event_id:request.event_id,unknown:!known,reason:received?"context_changed":error instanceof CreationSessionError?"budget_exhausted":
           error instanceof ProviderOperationError && error.failure.code==="OUTPUT_INVALID"?"invalid_summary":"request_failed",
+          ...(limit?.outcome==="paused" ? {rate_limit:limit} : {}),
           ...(error instanceof ProviderOperationError && {provider_code:error.failure.code,provider_phase:error.failure.phase})},request);
+        if (limit) return "rate_limited";
       }
       return received?"changed":known?"failed":"unknown";
     }
@@ -793,6 +804,7 @@ export class CreationRunner {
         } else
         await this.append(id, { type: "continuation.start", continuation_id: input.continuation_id, model_call_limit: input.model_call_limit, tool_call_limit: input.tool_call_limit, ...(this.#d.executionTimePolicy?{active_time_policy:this.#d.executionTimePolicy}:{}) });
       }
+      let waitedForRetry: number | undefined;
       for (;;) {
         head = await this.#d.journal.readHead(id); state = await this.state(id);
         const c = head!.continuation!; const lane = conversationId ? c.conversation! : c; const run = { continuation_id: c.continuation_id };
@@ -929,6 +941,11 @@ export class CreationRunner {
           return { status: state.session.phase, reason: state.session.phase };
         }
         const recovery=retainedHistory.recovery.snapshot(state.session.current_stage,state.document.revision,this.#d.maxNoProgressRetries??2);
+        const rateLimit = retainedHistory.recovery.rateLimit(state.session.current_stage,state.document.revision);
+        if (rateLimit?.retryAt === null) {
+          if (!conversationId) await append(id,{type:"continuation.yield",...run,reason:rateLimit.reason});
+          return {status:"blocked",reason:rateLimit.reason};
+        }
         // A fresh human question may receive an ordinary response in the maintenance
         // lane; all lanes retain the original task allowance and operation ownership.
         const explicitQuestion=conversationId&&c.conversation&&!c.conversation.response&&c.conversation.binding.message_sequence>recovery.failure_sequence;
@@ -946,6 +963,18 @@ export class CreationRunner {
           return {status:"blocked",reason};
         }
         if(c.execution_time&&c.execution_time.policy.max_active_ms!==null&&c.execution_time.charged_ms>=c.execution_time.policy.max_active_ms)return {status:"blocked",reason:"active_time_budget_exhausted"};
+        // Sleep only after the rejection is durable. On restart, wait just the
+        // outstanding interval. Re-read state, cancellation and budgets afterwards.
+        if (rateLimit && waitedForRetry !== rateLimit.sequence) {
+          const remaining = rateLimit.retryAt - this.#d.clock.now().getTime();
+          waitedForRetry = rateLimit.sequence;
+          if (remaining > 120_000) return {status:"blocked",reason:"model_request_failed"};
+          if (remaining > 0) {
+            try { await (this.#d.sleepForRecovery ?? recoverySleep)(remaining,input.signal); }
+            catch (sleepError) { if (!input.signal.aborted) throw sleepError; }
+            continue;
+          }
+        }
         const context = await this.#d.authorization.resolve(state, input.signal, { kind: "context" });
         // A reservation alone does not prove its notices reached the model.
         const cursor = acknowledgedCatalogRevision ?? state.session.resource_catalog_revision;
@@ -967,7 +996,7 @@ export class CreationRunner {
           // With no older history to summarize, optional prompt material may
           // still be removed before measuring the retry.
           if (result !== "unavailable" || retainedHistory.rejectedContextBytes === undefined) {
-            const reason=result==="unknown"?"context_compaction_unknown":result==="failed"?"context_compaction_failed":retainedHistory.contextRetryPending?"provider_context_limit":"context_limit";
+            const reason=result==="unknown"?"context_compaction_unknown":result==="failed"||result==="rate_limited"?"context_compaction_failed":retainedHistory.contextRetryPending?"provider_context_limit":"context_limit";
             if(!conversationId)await append(id,{type:"continuation.yield",...run,reason});
             return {status:"blocked",reason};
           }
@@ -1008,7 +1037,9 @@ export class CreationRunner {
             if (!tool) throw new Error("context_limit");
             observations.delete(observation.operation_id);
             const {disposition}=creationOperationOutcome(observation.status,observation.output,tool.id);
-            observations.set(observation.operation_id, { operation_id: observation.operation_id, tool, ...(disposition?{disposition}:{}), status: observation.status, output: observation.output, source_event:{event_id:e.event_id,sequence:e.sequence,timestamp:e.timestamp,action_sequence:operationSequences.get(observation.operation_id)!} });
+            const workspace_read = observation.status==="succeeded" && tool.id==="workspace.read" &&
+              retainedHistory.workspaceReads.forReceipt(observation.action_event_id,observation.operation_id);
+            observations.set(observation.operation_id, { operation_id: observation.operation_id, tool, ...(disposition?{disposition}:{}), status: observation.status, output: observation.output, source_event:{event_id:e.event_id,sequence:e.sequence,timestamp:e.timestamp,action_sequence:operationSequences.get(observation.operation_id)!,...(workspace_read?{workspace_read}:{})} });
           }
           const ordinaryObservations=[...observations.values()],latestSuccess=ordinaryObservations.findLast(row=>row.status==="succeeded");
           const latestBrowser=ordinaryObservations.findLast(row=>{
@@ -1035,7 +1066,8 @@ export class CreationRunner {
           // Verified compact completion facts and the current full browser cursor are essential;
           // older page bodies remain optional history in their original durable journal.
           const selectedObservations=new Set(orderedObservations.filter(row=>row.status!=="succeeded"||essentialFull.has(row.operation_id)||durableIds.has(row.operation_id)));
-          const successes=orderedObservations.filter(row=>row.status==="succeeded"&&!selectedObservations.has(row)).slice(-15);
+          const successes=orderedObservations.filter(row=>row.status==="succeeded"&&!selectedObservations.has(row)&&
+            optionalCreationEvidence(row,latestUser)).slice(-15);
           const { scope, project_id, current_stage, phase, execution_policy } = state.session;
           const planningObservation=retainedHistory.planningObservation;
           const preflight=planningObservation?.payload.type==="planning.preflight" && planningObservation.document_revision===state.document.revision && planningObservation.stage===current_stage && planningObservation.payload.work_id===state.document.id ? planningObservation.payload : undefined;
@@ -1071,7 +1103,7 @@ export class CreationRunner {
             // summarize the older prefix while keeping the latest user exact.
             const result=await this.compactHistory(execution,state,head!,retainedHistory,measured.fits?8:1);
             if(result==="compacted"||result==="changed")continue;
-            if(result==="unknown"||result==="failed"&&(!measured.fits||retryingContext)){
+            if(result==="unknown"||result==="rate_limited"||result==="failed"&&(!measured.fits||retryingContext)){
               const reason=result==="unknown"?"context_compaction_unknown":"context_compaction_failed";
               if(!conversationId)await append(id,{type:"continuation.yield",...run,reason});
               return {status:"blocked",reason};
@@ -1098,19 +1130,25 @@ export class CreationRunner {
               }
             } catch { /* An oversized prior reply can be omitted independently of the current answer. */ }
           }
-          for (const observation of retryingContext ? [] : successes.reverse()) {
+          // Try the working set once. If it exceeds the schema or prompt budget,
+          // admit individual results in recency order, keeping the payload chronological.
+          const admitReads = async (group: CreationTurnV2["observations"]) => {
             await recoverySleep(0,input.signal);
-            selectedObservations.add(observation);
             try {
-              const candidate = parseCreationTurn({ ...turn, observations: orderedObservations.filter(o => selectedObservations.has(o)) });
-              if (this.#d.context.fits(candidate, applied) && (!this.#d.context.measure || this.#d.context.measure(candidate,applied).utilization < .7)) turn = candidate;
-              else selectedObservations.delete(observation);
-            } catch { selectedObservations.delete(observation); }
+              const candidate = parseCreationTurn({ ...turn, observations: orderedObservations.filter(o => selectedObservations.has(o)||group.includes(o)) });
+              if (this.#d.context.fits(candidate, applied) && (!this.#d.context.measure || this.#d.context.measure(candidate,applied).utilization < .7)) {
+                turn = candidate;
+                group.forEach(row=>selectedObservations.add(row));
+                return true;
+              }
+            } catch { /* Optional evidence cannot displace required context. */ }
+            return false;
+          };
+          if (!retryingContext && successes.length && !await admitReads(successes) && successes.length>1) {
+            for (const observation of successes.reverse()) await admitReads([observation]);
           }
           // Optional assistant history only consumes space after all essential state fits.
-          const recentReplies = events.filter(event =>
-            event.payload.type === "assistant.response" && event.payload.conversation_id === conversationId && event !== precedingReply).slice(-8);
-          for (const event of retryingContext ? [] : recentReplies.reverse()) {
+          for (const event of retryingContext ? [] : optionalCreationReplies(events,turn,conversationId,precedingReply)) {
             if (selectedReplies.length === 8) break;
             await recoverySleep(0,input.signal);
             try {
@@ -1196,10 +1234,26 @@ export class CreationRunner {
             return {status:"blocked",reason:"provider_context_limit"};
           }
           if (error instanceof ProviderOperationError && ["CONFIG_INVALID","CAPABILITY_UNAVAILABLE","AUTHENTICATION_FAILED","PERMISSION_DENIED","RATE_LIMITED","QUOTA_EXCEEDED","UPSTREAM_REJECTED","OUTPUT_INVALID","OUTPUT_REJECTED"].includes(error.failure.code)) {
-            await timing?.settle();
-            if(!retryingContext&&error.failure.retryable&&error.failure.phase==="submit"&&["RATE_LIMITED","UPSTREAM_REJECTED"].includes(error.failure.code)&&(this.#d.maxNoProgressRetries??2)>0&&!input.signal.aborted){
-              const priorRecovery=retainedHistory.recovery.snapshot(state.session.current_stage,state.document.revision,this.#d.maxNoProgressRetries??2);
-              const attempts=priorRecovery.attempts+(priorRecovery.failure_sequence>=0?1:0);
+            const settlement = await timing?.settle();
+            const charged = (settlement ?? request).head.continuation!;
+            const active = charged.execution_time;
+            // The snapshot precedes this request. If already recovering, this
+            // rejection also consumes a slot in the task's no-progress budget.
+            const attempts = recovery.attempts + (recovery.failure_sequence >= 0 ? 1 : 0);
+            const limit = error.failure.code==="RATE_LIMITED" ? modelRateLimit({
+              failure:error.failure, policy:this.#d.rateLimitPolicy, modelId:this.#d.modelId,
+              attempt:(rateLimit?.attempt??0)+1, inputTokens:measurement?.input_tokens_estimate??0, now:this.#d.clock.now(),
+              canRetry:!retryingContext && !input.signal.aborted && !recovery.blocked &&
+                (this.#d.maxNoProgressRetries??2)>attempts &&
+                (charged.model_call_limit===null || charged.model_calls<charged.model_call_limit) &&
+                (!active || active.policy.max_active_ms===null || active.charged_ms<active.policy.max_active_ms),
+            }) : undefined;
+            if (limit?.outcome==="retrying") {
+              await append(id,{type:"model.retry",...run,request_event_id:request.event.event_id,
+                reason:"Retry explicit temporary model rejection: RATE_LIMITED",rate_limit:limit},request.event);
+              continue;
+            }
+            if(!retryingContext&&error.failure.retryable&&error.failure.phase==="submit"&&error.failure.code==="UPSTREAM_REJECTED"&&(this.#d.maxNoProgressRetries??2)>0&&!input.signal.aborted){
               const delay=Math.max(Math.min(5000,500*2**attempts),error.failure.retry_after_ms??0);
               if(delay<=5000){
                 await append(id,{type:"model.retry",...run,request_event_id:request.event.event_id,reason:`Retry explicit temporary model rejection: ${error.failure.code}`},request.event);
@@ -1230,6 +1284,7 @@ export class CreationRunner {
               ? ` (${error.failure.detail})` : "";
             await append(id, {type:"model.failure",...run,request_event_id:request.event.event_id,message:`Model request failed: ${error.failure.code}${decodeReason}`,
               provider_phase: error.failure.phase,
+              ...(limit ? {rate_limit:limit} : {}),
               ...(configurationIssue?.success ? {configuration_issue: configurationIssue.data} : {}),
               ...(retryingContext ? {context_retry_stop:"model_request_failed"} : {}),
               ...(error instanceof CreationDecisionOutputFailure ? { output_validation: error.diagnostic } : {})},request.event);

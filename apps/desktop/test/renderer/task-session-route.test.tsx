@@ -1963,6 +1963,114 @@ describe("TaskSessionRoute", () => {
     expect(generate).not.toHaveBeenCalled();
   });
 
+  it("shows a live planning model rate limit delay outside collapsed work steps",async()=>{
+    const task=detail();
+    task.phase="running";
+    task.conversation=task.conversation.slice(0,1);
+    const {api}=renderRoute(undefined,task);
+    const log=await screen.findByRole("log");
+    const listen=vi.mocked(api.taskSession.subscribe).mock.calls[0]![1];
+    for(const sequence of [1,2]){
+      const progress:TaskConversationEventV1={
+        ...task.conversation[0]!,sequence,event_id:`task_session_event_${String(sequence).padStart(26,"0")}`,
+        creation:{event_id:`event:${sequence}`,stage:"brief",document_revision:1,request_event_id:"req.1"},
+        payload:sequence===1?{type:"creation.stage",label:"Model request started",status:"running",review:false}
+          :{type:"creation.stage",label:"Model request retried",status:"running",review:false,
+            rate_limit:{schema_version:1,attempt:1,reason:"unknown",outcome:"retrying",delay_ms:15000,retry_at:"2026-09-02T00:00:15Z"}},
+      };
+      await act(async()=>listen({schema_version:1,task_session_id:ID,sequence,timestamp:progress.timestamp,progress}));
+    }
+    expect(log.textContent).toContain("等待 15 秒后自动重试");
+    expect(log.textContent).not.toMatch(/已重新请求模型|HTTP 429/);
+    expect(within(log).queryByRole("alert")).toBeNull();
+  });
+
+  it("explains a paused planning model rate limit once with the provider's retry time and safe request reference",async()=>{
+    const task = detail();
+    const rate_limit = {schema_version:1, http_status:429, reason:"tokens", model_id:"provider/text-model", attempt:3,
+      request_id_hash:"1234567890ab", outcome:"paused", retry_at:"2026-09-03T10:01:02Z"} as const;
+    const row = (sequence:number,payload:TaskConversationEventV1["payload"]):TaskConversationEventV1=>({
+      ...task.conversation[0]!,sequence,event_id:`task_session_event_${String(sequence).padStart(26,"0")}`,payload,
+      creation:{event_id:`event:${sequence}`,stage:"brief",document_revision:1,...(sequence<=2&&{request_event_id:"request:3"})},
+    });
+    const {send,generate} = renderRoute(undefined,{...task,conversation:[
+      task.conversation[0]!,
+      row(1,{type:"creation.stage",label:"Model request started",status:"running",review:false}),
+      row(2,{type:"assistant.failure",code:"PROVIDER_RATE_LIMITED",reason:"provider_rate_limited",retryable:true,stage:"conversation",rate_limit}),
+      row(3,{type:"creation.stage",label:"Creation paused",status:"yielded",review:false}),
+      row(4,{type:"system.notice",notice:"process_unavailable",code:"model_request_failed",rate_limit}),
+    ]});
+    const log = await screen.findByRole("log", {}, {timeout:8000});
+    const alert = within(log).getByRole("alert");
+    for(const text of ["规划模型限流","已暂停","provider/text-model","HTTP 429","Token","已重试 2 次","1234567890ab",
+      new Date(rate_limit.retry_at).toLocaleString("zh-CN",{hourCycle:"h23"})]) expect(alert.textContent).toContain(text);
+    expect(log.textContent).not.toMatch(/上下文或模型处理失败|model_request_failed|自动恢复次数已用完/);
+    expect(log.textContent?.match(/创作已暂停/g)).toHaveLength(1);
+    await userEvent.click(screen.getByRole("button",{name:"轨迹"}));
+    const inspector=within(await screen.findByRole("dialog",{name:"调用轨迹"})).getByRole("region",{name:"记录详情"});
+    expect(inspector.textContent).toContain("规划模型限流");
+    expect(inspector.textContent).toContain("1234567890ab");
+    expect(inspector.textContent).not.toContain("上下文或模型处理失败");
+    expect(send).not.toHaveBeenCalled();
+    expect(generate).not.toHaveBeenCalled();
+  });
+
+  it("distinguishes a compaction rate limit from a planning failure with a single pause and a linked trace",async()=>{
+    const task=detail();
+    const rate_limit={schema_version:1,http_status:429,reason:"tokens",attempt:1,outcome:"paused",model_id:"text-1",request_id_hash:"0123456789ab"} as const;
+    const row=(sequence:number,payload:TaskConversationEventV1["payload"]):TaskConversationEventV1=>({
+      ...task.conversation[0]!,sequence,event_id:`task_session_event_${String(sequence).padStart(26,"0")}`,payload,
+      creation:{event_id:`event:${sequence}`,stage:"brief",document_revision:1,...(sequence<=2&&{request_event_id:"context:1"})},
+    });
+    renderRoute(undefined,{...task,conversation:[
+      task.conversation[0]!,
+      row(1,{type:"creation.stage",label:"Context compaction started",status:"running",review:false,summary:{operation:"compaction",facts:[]}}),
+      row(2,{type:"creation.stage",label:"Context compaction failed",status:"failed",review:false,summary:{operation:"compaction",facts:[]},rate_limit}),
+      row(3,{type:"creation.stage",label:"Creation paused",status:"yielded",review:false}),
+      row(4,{type:"system.notice",notice:"process_unavailable",code:"context_compaction_failed",rate_limit}),
+    ]});
+    const log=await screen.findByRole("log",{}, {timeout:8000});
+    const alert=within(log).getByRole("alert");
+    for(const text of ["上下文压缩","模型限流","text-1","HTTP 429","0123456789ab"]) expect(alert.textContent).toContain(text);
+    expect(log.textContent?.match(/模型限流/g)).toHaveLength(1);
+    expect(log.textContent).not.toMatch(/规划模型限流|上下文或模型处理失败|上下文压缩失败/);
+    await userEvent.click(screen.getByRole("button",{name:"轨迹"}));
+    const dialog=within(await screen.findByRole("dialog",{name:"调用轨迹"}));
+    const inspector=dialog.getByRole("region",{name:"记录详情"});
+    expect(inspector.textContent).toContain("上下文压缩");
+    fireEvent.change(dialog.getByRole("searchbox"),{target:{value:"context:1"}});
+    expect(inspector.textContent).toContain("上下文压缩");
+    expect(inspector.textContent).toContain("0123456789ab");
+  });
+
+  it("directs an exhausted quota rate limit to quota recovery without promising a scheduled retry",async()=>{
+    const task=detail();
+    renderRoute(undefined,{...task,conversation:[task.conversation[0]!,{...task.conversation[1]!,payload:{
+      type:"assistant.failure",code:"PROVIDER_RATE_LIMITED",reason:"provider_quota_exceeded",retryable:false,stage:"conversation",
+      rate_limit:{schema_version:1,http_status:429,reason:"quota",outcome:"paused",attempt:1},
+    }}]});
+    const alert=await screen.findByRole("alert");
+    expect(alert.textContent).toContain("服务商额度已耗尽");
+    expect(alert.textContent).toContain("额度恢复后可从已保存的进度继续");
+    expect(alert.textContent).not.toMatch(/稍后重试|自动重试|已重试/);
+  });
+
+  it("identifies an older rate limit pause without inventing an HTTP status, retry date or model", async()=>{
+    const task=detail();
+    renderRoute(undefined,{...task,conversation:[task.conversation[0]!,{...task.conversation[1]!,payload:{
+      type:"creation.stage",label:"Automatic recovery paused after no progress",status:"yielded",review:false,
+    }},{...task.conversation[2]!,payload:{
+      type:"system.notice",notice:"creation_no_progress",code:"recovery_exhausted",
+      rate_limit:{schema_version:1,reason:"unknown",outcome:"paused",attempt:3},
+    }}]});
+    const alert=await screen.findByRole("alert");
+    expect(alert.textContent).toContain("规划模型限流");
+    expect(alert.textContent).toContain("已重试 2 次");
+    expect(alert.textContent).toContain("稍后");
+    expect(screen.getByRole("log").textContent).not.toContain("自动恢复未取得进展");
+    expect(alert.textContent).not.toMatch(/自动恢复次数已用完|上下文或模型处理失败|429|请求 ID|建议重试时间/);
+  });
+
   it("shows one precise model failure after a pause and retains standalone or unrelated notices", async () => {
     const task = detail();
     const row = (sequence: number, payload: TaskConversationEventV1["payload"]): TaskConversationEventV1 => ({

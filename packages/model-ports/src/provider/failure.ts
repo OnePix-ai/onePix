@@ -1,6 +1,12 @@
 import { temporaryVideoUploadFailureMessage } from "./temporary-video-upload-failures.js";
 import { z } from "zod";
-import { providerLocalConfigurationIssueSchema, type OnePixErrorCode, type OnePixErrorRecord } from "@onepix/domain";
+import {
+  providerLocalConfigurationIssueSchema,
+  providerRateLimitDiagnosticV1Schema,
+  type OnePixErrorCode,
+  type OnePixErrorRecord,
+  type ProviderRateLimitDiagnosticV1,
+} from "@onepix/domain";
 import {textGenerationOutputDiagnosticV1Schema,type TextGenerationOutputDiagnosticV1} from "../generation/output-diagnostic.js";
 
 import {
@@ -33,7 +39,11 @@ export const providerFailureCodeSchema = z.enum([
 ]);
 export type ProviderFailureCode = z.infer<typeof providerFailureCodeSchema>;
 
-export { providerLocalConfigurationIssueSchema };
+export {
+  providerLocalConfigurationIssueSchema,
+  providerRateLimitDiagnosticV1Schema,
+  type ProviderRateLimitDiagnosticV1,
+};
 
 export const providerFailurePhaseSchema = z.enum([
   "configure",
@@ -48,6 +58,7 @@ export type ProviderFailurePhase = z.infer<typeof providerFailurePhaseSchema>;
 
 export interface ProviderFailure {
   readonly output_diagnostic?:TextGenerationOutputDiagnosticV1;
+  readonly rate_limit_diagnostic?: ProviderRateLimitDiagnosticV1;
   readonly adapter: AdapterIdentity;
   readonly code: ProviderFailureCode;
   readonly correlation_id: string;
@@ -61,6 +72,7 @@ export interface ProviderFailure {
 
 export const providerFailureSchema = z.object({
   output_diagnostic:textGenerationOutputDiagnosticV1Schema.optional(),
+  rate_limit_diagnostic: providerRateLimitDiagnosticV1Schema.optional(),
   adapter: adapterIdentitySchema,
   code: providerFailureCodeSchema,
   correlation_id: correlationIdSchema,

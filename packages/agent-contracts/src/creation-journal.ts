@@ -1,4 +1,4 @@
-import { taskHistoryQuotesSchema } from "@onepix/domain";
+import { creationModelRateLimitSchema, taskHistoryQuotesSchema } from "@onepix/domain";
 import { creationContextCheckpointSchema } from "./creation-context.js";
 import { contextMeasurementSchema } from "./context-budget.js";
 import { creationOutputDiagnosticSchema, creationOutputRepairSchema } from "./creation-output-feedback.js";
@@ -22,6 +22,7 @@ const id = z.string().min(1).max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/u);
 const text = z.string().max(256 * 1024);
 const run = { continuation_id: id };
 const conversational = { ...run, conversation_id: id.optional() };
+const pausedModelLimit = creationModelRateLimitSchema.extend({outcome:z.literal("paused"),delay_ms:z.never().optional()});
 const conversationBinding = z.object({collaboration_followup:z.literal(true).optional(),outer_action:z.object({event_id:id,operation_id:id,digest:z.string().regex(/^[a-f0-9]{64}$/u)}).strict().optional(),message_event_id:id,message_sequence:integer,message_digest:z.string().regex(/^[a-f0-9]{64}$/u),state_revision:integer,model_call_count:integer.optional(),tool_call_count:integer.optional(),work_digest:z.string().regex(/^[a-f0-9]{64}$/u),scope_digest:z.string().regex(/^[a-f0-9]{64}$/u),review_digest:z.string().regex(/^[a-f0-9]{64}$/u),policy_digest:z.string().regex(/^[a-f0-9]{64}$/u),model_digest:z.string().regex(/^[a-f0-9]{64}$/u),phase:z.enum(["working","awaiting_review","completed"])}).strict();
 const eventBinding = { document_revision: integer, stage: creationStageSchema };
 const json = z.unknown().transform((value, context): JsonValue => {
@@ -69,6 +70,7 @@ const payload = z.discriminatedUnion("type", [
   z.object({ type:z.literal("context.compaction.request"), ...conversational, through_sequence:integer, history_digest:z.string().regex(/^[a-f0-9]{64}$/u), source_count:integer.min(1) }).strict(),
   z.object({ type:z.literal("context.compaction.completed"), ...conversational, request_event_id:id, checkpoint:creationContextCheckpointSchema }).strict(),
   z.object({ type:z.literal("context.compaction.failure"), ...conversational, request_event_id:id, unknown:z.boolean(), reason:z.enum(["request_failed","context_changed","cancelled","invalid_summary","budget_exhausted"]),
+    rate_limit: pausedModelLimit.optional(),
     provider_code: providerFailureCodeSchema.optional(), provider_phase: providerFailurePhaseSchema.optional() }).strict(),
   z.object({ type: z.literal("model.request"), ...conversational, host_decision:z.literal(true).optional(), output_repair_for:id.optional(),context_measurement:contextMeasurementSchema.optional(),context_budget:creationProcessSummarySchema.shape.context_budget, resource_catalog: resourceChangesPageSchema, resource_context_issues: creationResourceContextIssuesSchema.default([]), applied_resources: creationAppliedResourceProofsSchema(32) }).strict(),
   z.object({ type:z.literal("auxiliary.model.reserve"), ...conversational, action_event_id:id, operation_id:id, call:creationAuxiliaryModelCallSchema }).strict(),
@@ -80,13 +82,16 @@ const payload = z.discriminatedUnion("type", [
   }).strict(),
   z.object({ type: z.literal("model.decision"), ...conversational, host_decision:z.literal(true).optional(), request_event_id: id, decision: creationDecisionSchema }).strict(),
   z.object({ type: z.literal("model.failure"), ...conversational, request_event_id: id, message: text,
+    rate_limit: pausedModelLimit.optional(),
     provider_phase: providerFailurePhaseSchema.optional(),
     configuration_issue: providerLocalConfigurationIssueSchema.optional(),
     output_validation: creationOutputDiagnosticSchema.optional(),
     context_retry_stop: z.enum(["provider_context_limit", "model_request_failed"]).optional(),
   }).strict(),
   z.object({ type: z.literal("model.unknown"), ...conversational, request_event_id: id, message: text }).strict(),
-  z.object({ type: z.literal("model.retry"), ...conversational, request_event_id: id, reason: text, output_repair: creationOutputRepairSchema.optional() }).strict(),
+  z.object({ type: z.literal("model.retry"), ...conversational, request_event_id: id, reason: text, output_repair: creationOutputRepairSchema.optional(),
+    rate_limit: creationModelRateLimitSchema.extend({outcome:z.literal("retrying"),delay_ms:z.number().int().positive().max(120_000),retry_at:z.iso.datetime()}).optional(),
+  }).strict(),
   z.object({ type: z.literal("action.intent"), ...conversational, decision_event_id: id, operation_id: id }).strict(),
   z.object({ type: z.literal("action.observation"), ...conversational, action_event_id: id, operation_id: id, status: z.enum(["running", "unknown", "succeeded", "failed"]), output: json }).strict(),
   z.object({ type: z.literal("action.reconciliation"), ...run, action_event_id: id, decision_event_id: id, operation_id: id, status: z.enum(["succeeded", "failed"]), output: json }).strict(),
@@ -363,6 +368,7 @@ export function reduceCreationJournal(previous: CreationJournalHeadV2 | undefine
       }
       case "context.compaction.failure": {
         requireTransition(lane.active_compaction?.event_id===p.request_event_id);
+        if (p.rate_limit) requireTransition(!p.unknown && p.reason==="request_failed" && p.provider_code==="RATE_LIMITED");
         const reservation=c.execution_time?.reservations.find(item=>item.call_event_id===p.request_event_id);if(p.unknown&&reservation)reservation.retained=true;
         // Settling the active cursor is not proof of a received model result.
         // Keep the original source-bound uncertainty until a fresh continuation.
@@ -386,6 +392,15 @@ export function reduceCreationJournal(previous: CreationJournalHeadV2 | undefine
       case "model.decision": case "model.failure": case "model.unknown": case "model.retry": {
         const request = lane.active_request;
         requireTransition(request !== undefined && request.event_id === p.request_event_id);
+        if (p.type === "model.retry" && p.rate_limit) {
+          const wait = p.rate_limit;
+          requireTransition(p.reason === "Retry explicit temporary model rejection: RATE_LIMITED" && !p.output_repair &&
+            event.document_revision === request.document_revision && event.stage === request.stage &&
+            wait.reason !== "quota" && wait.delay_ms >= Math.max(wait.retry_after_ms ?? 0, wait.reset_after_ms ?? 0));
+        }
+        if (p.type === "model.failure" && p.rate_limit) {
+          requireTransition(p.message === "Model request failed: RATE_LIMITED" && !p.configuration_issue && !p.output_validation);
+        }
         if (p.type === "model.retry" && p.output_repair) requireTransition(p.output_repair.feedback.failed_request_event_id === request.event_id && event.document_revision === request.document_revision && event.stage === request.stage);
         if (p.type === "model.decision") {
           requireTransition(event.document_revision === request.document_revision && event.stage === request.stage);

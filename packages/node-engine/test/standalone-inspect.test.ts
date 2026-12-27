@@ -90,6 +90,29 @@ it("inspects the requested page once and projects the retained planning status",
     const recovery = await host.execute({command:"inspect",input:{schema_version:1,task_session_id:task}});
     const notice = {type:"system.notice",notice:"creation_no_progress",code:"recovery_exhausted"};
     expect(recovery.value).toMatchObject({conversation:[{sequence:0},{payload:notice}],trace:{events:[notice]}});
+    const rate_limit={schema_version:1,http_status:429,reason:"tokens",attempt:3,outcome:"paused",
+      model_id:"provider/text-model",request_id_hash:"0123456789ab",retry_after_ms:12000,retry_at:"2026-12-01T00:00:12Z"};
+    const limited=projectCreationConversationEvent(creationJournalEventSchema.parse({
+      schema_version:2, task_session_id:task, event_id:"original:2", sequence:2, timestamp:user.timestamp,
+      document_revision:0,stage:"brief",payload:{type:"model.failure",request_event_id:"req1",continuation_id:"run",
+        message:"Model request failed: RATE_LIMITED",provider_phase:"submit",rate_limit},
+    }));
+    get.mockResolvedValueOnce({task_session_id:task,phase:"conversing",agent_attempt_ids:[],runs:[],conversation:[user,rows[0],limited]});
+    const throttled=await host.execute({command:"inspect",input:{schema_version:1,task_session_id:task}});
+    const failureReceipt={type:"assistant.failure",code:"PROVIDER_RATE_LIMITED",rate_limit};
+    expect(throttled.value).toMatchObject({conversation:[{sequence:0},{sequence:1},{payload:failureReceipt}],
+      trace:{model_requests:1,events:[{sequence:1},{request_event_id:"req1",request_number:1,...failureReceipt}]}});
+    const compactionLimit={...rate_limit,attempt:1};
+    const compaction=projectCreationConversationEvent(creationJournalEventSchema.parse({
+      schema_version:2,task_session_id:task,event_id:"original:3",sequence:3,timestamp:user.timestamp,document_revision:0,stage:"brief",
+      payload:{type:"context.compaction.failure",request_event_id:"context:2",continuation_id:"run",unknown:false,
+        reason:"request_failed",provider_code:"RATE_LIMITED",provider_phase:"submit",rate_limit:compactionLimit},
+    }));
+    get.mockResolvedValueOnce({task_session_id:task,phase:"conversing",agent_attempt_ids:[],runs:[],conversation:[user,compaction]});
+    const compacted=await host.execute({command:"inspect",input:{schema_version:1,task_session_id:task}});
+    const compactReceipt={type:"creation.stage",label:"Context compaction failed",summary:{operation:"compaction"},rate_limit:compactionLimit};
+    expect(compacted.value).toMatchObject({conversation:[{sequence:0},{payload:compactReceipt}],
+      trace:{model_requests:0,events:[{request_event_id:"context:2",...compactReceipt}]}});
     for(const count of [3,4]){
       get.mockResolvedValueOnce({task_session_id:task,phase:"running", agent_attempt_ids:[],runs:[],conversation:[user,...rows.slice(0,count)]});
       const snapshot = await host.execute({command:"inspect", input:{schema_version:1,task_session_id:task}});

@@ -1,5 +1,33 @@
 import {toolReferenceSchema,resourceKindSchema,resourceRevisionRefSchema,sameResourceRevision} from "@onepix/domain";
-import type {CreationTurnV2} from "@onepix/agent-contracts";
+import {workspaceCommandSchema, type CreationJournalEventV2, type CreationTurnV2} from "@onepix/agent-contracts";
+type Location = NonNullable<CreationTurnV2["observations"][number]["source_event"]>["workspace_read"];
+
+/** A workspace receipt contains bytes and digest only. Recover its relative locator
+ * from the actual decision and intent, never from the untrusted file body. */
+export class WorkspaceReadLocations {
+ readonly #pending = new Map<string, NonNullable<Location>>();
+ readonly #actions = new Map<string, {operation:string; location:NonNullable<Location>}>();
+ accept(event:CreationJournalEventV2) {
+  const p=event.payload;
+  if(p.type==="model.decision"&&p.decision.type==="command"&&p.decision.tool.id==="workspace.read"){
+   const command=workspaceCommandSchema.safeParse(p.decision.input);
+   if(!command.success||command.data.operation!=="read")return;
+   const {root_id,path}=command.data;
+   this.#pending.set(event.event_id,{root_id,path});
+   if(this.#pending.size>128)this.#pending.delete(this.#pending.keys().next().value!);
+  }else if(p.type==="action.intent"){
+   const location=this.#pending.get(p.decision_event_id);
+   if(!location)return;
+   this.#pending.delete(p.decision_event_id);
+   this.#actions.set(event.event_id,{operation:p.operation_id,location});
+   if(this.#actions.size>128)this.#actions.delete(this.#actions.keys().next().value!);
+  }
+ }
+ forReceipt(action:string,operation:string):Location{
+  const match=this.#actions.get(action);
+  return match?.operation===operation?match.location:undefined;
+ }
+}
 const object=(value:unknown):Record<string,unknown>|undefined=>value!==null&&typeof value==="object"&&!Array.isArray(value)?value as Record<string,unknown>:undefined;
 function completeFailedProposal(output:Record<string,unknown>|undefined){
  const event=object(output?.event);if(!event||event.type!=="model.decision"||event.offset!==0||typeof event.sequence!=="number"||!Number.isSafeInteger(event.sequence)||event.sequence<0||typeof event.text!=="string"||typeof event.total_bytes!=="number"||event.total_bytes<1||event.total_bytes>32768||new TextEncoder().encode(event.text).byteLength!==event.total_bytes||typeof event.page_digest!=="string"||!/^[a-f0-9]{64}$/u.test(event.page_digest))return false;

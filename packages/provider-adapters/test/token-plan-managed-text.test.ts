@@ -261,6 +261,16 @@ describe("Token Plan managed Text adapter", () => {
   });
 });
 
+it("does not automatically retry a 429 quota refusal from Token Plan Responses", async () => {
+  const http = new Http(jsonResponse({ error: { code: "insufficient_quota" } }, 429), jsonResponse(SUCCESS));
+  const { adapter } = adapterFor(http);
+  await expect(adapter.generateManaged(REQUEST, new AbortController().signal)).rejects.toMatchObject({
+    failure: { code: "RATE_LIMITED", model_id: MODEL.model_id, retryable: false, retry_after_ms: 0,
+      rate_limit_diagnostic: { reason: "quota" } },
+  });
+  expect(http.requests).toHaveLength(1);
+});
+
 it("classifies an explicit Token Plan Responses context-window rejection", async () => {
   const http = new Http(jsonResponse({ error: { code: "context_length_exceeded", message: "private prompt" } }, 413));
   const { adapter } = adapterFor(http);

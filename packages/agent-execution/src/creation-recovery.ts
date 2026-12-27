@@ -57,6 +57,13 @@ function diagnosticRead(proposal:Proposal,command:MatchedCommand,output:Record<s
 
 /** A streaming projection of original journal events, independent of context compaction and continuations. */
 export class CreationRecoveryTracker {
+ #rateLimit: {stage:string; revision:number; sequence:number; attempt:number} & (
+   {retryAt:number} | {retryAt:null; reason:"model_request_failed"|"context_compaction_failed"}
+ ) | undefined;
+ clearRateLimit(){this.#rateLimit=undefined;}
+ rateLimit(stage:string, revision:number){
+  return this.#rateLimit?.stage===stage && this.#rateLimit.revision===revision ? this.#rateLimit : undefined;
+ }
  readonly #successes=new CreationSuccessRepetition();
  #chain:Chain|undefined;
  #formatCorrection:{stage:string;revision:number;failed_request:string}|undefined;
@@ -65,6 +72,18 @@ export class CreationRecoveryTracker {
  accept(event:CreationJournalEventV2):void{
   const match=this.#successes.accept(event);
   const p=event.payload;
+  if((p.type==="model.retry" || p.type==="model.failure" || p.type==="context.compaction.failure") && p.rate_limit){
+   const previous=this.rateLimit(event.stage,event.document_revision);
+   // A terminal failure is itself durable, even if the host exits before
+   // continuation.yield. Never let an inconsistent timestamp shorten a wait.
+   this.#rateLimit={stage:event.stage,revision:event.document_revision,sequence:event.sequence,
+    attempt:(previous?.attempt??0)+1,...(p.type==="model.retry" && p.rate_limit
+      ? {retryAt:Math.max(Date.parse(p.rate_limit.retry_at),Date.parse(event.timestamp)+p.rate_limit.delay_ms)}
+      : {retryAt:null,reason:p.type==="context.compaction.failure"?"context_compaction_failed":"model_request_failed"})};
+  }else if(p.type==="model.retry"||p.type==="model.decision"||p.type==="model.failure"||
+           p.type==="user.message"||p.type==="control.notice"&&p.restart_recovery===true){
+   this.#rateLimit=undefined;
+  }
   // A fresh host-owned user message or explicit Continue click starts one bounded episode.
   // Replay/resume, notices and compaction cannot renew it; actual task quotas
   // and unsettled operation ownership are enforced separately by the runner.

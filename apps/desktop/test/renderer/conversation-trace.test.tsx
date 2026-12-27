@@ -22,6 +22,20 @@ function trace(conversation:TaskConversationEventV1[]) {
   });
 }
 afterEach(cleanup);
+it("shows a rate limit wait under model issues and exposes only the hashed provider request identifier",async()=>{
+  const limited:TaskConversationEventV1={...model(1,false),payload:{type:"creation.stage",status:"running",label:"Model request retried",review:false,
+    rate_limit:{schema_version:1,http_status:429,attempt:1,outcome:"retrying",reason:"concurrency",model_id:"text-1",request_id_hash:"0123456789ab",delay_ms:1250}}};
+  render(<ConversationTraceButton trace={trace([model(0),limited])} host={undefined}/>);
+  fireEvent.click(screen.getByRole("button",{name:"Trace"}));
+  fireEvent.click(screen.getByRole("checkbox",{name:"Issues only"}));
+  fireEvent.change(screen.getByRole("combobox",{name:"Event category"}),{target:{value:"model"}});
+  const inspector=within(screen.getByRole("region",{name:"Record details"}));
+  for(const text of ["Planning model rate limit","text-1","HTTP 429","1.25 s","0123456789ab","r.0"]) {
+    expect(screen.getByRole("region",{name:"Record details"}).textContent).toContain(text);
+  }
+  fireEvent.click(inspector.getByText("Failure reason"));
+  expect((await inspector.findByRole("tree",{name:"Failure reason"})).textContent).toContain("request_id_hash");
+});
 
 it("expands only the public parameters, measured outcome and failure code of the selected receipt",async()=>{
   const summary = {

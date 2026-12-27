@@ -426,6 +426,26 @@ it.each([
   expect(ids.includes("creation.asset.analyze")).toBe(pipeline);
  }finally{await f.close();}
 });
+it("settles the pinned model's quota failure through the DSH conversation once without dispatching a tool",async()=>{
+ const f=await localFixture();
+ try{
+  const {ProviderOperationError}=await import("@onepix/model-ports");
+  f.state.decide=async()=>{throw new ProviderOperationError({
+    adapter:{id:"onepix.llm",version:"1.0.0"},provider_id:"openai",correlation_id:`correlation_${"a".repeat(26)}`,
+    phase:"submit",code:"RATE_LIMITED",detail:"untrusted response",retryable:false,
+    rate_limit_diagnostic:{schema_version:1,http_status:429,reason:"quota"},
+  });};
+  await f.run();
+  const events:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];
+  await f.entry.journal.visit(f.id,event=>{events.push(event);});
+  expect(f.turns).toHaveLength(1);
+  expect(events.filter(row=>row.payload.type==="model.failure").map(row=>row.payload)).toEqual([
+    expect.objectContaining({message:"Model request failed: RATE_LIMITED",
+      rate_limit:expect.objectContaining({model_id:"model-b",reason:"quota",outcome:"paused",attempt:1})})]);
+  expect(events.some(row=>row.payload.type==="model.retry" || row.payload.type==="action.intent")).toBe(false);
+  expect(JSON.stringify(events)).not.toContain("untrusted response");
+ }finally{await f.close();}
+});
 it("starts the first model request with admitted host and research commands plus scoped context discovery",async()=>{
  const f=await localFixture({research:"search"});try{
   const {createCreatorResearchCommands}=await import("../../../../packages/node-engine/src/internal/utility/task-session/creation-research-commands.js");

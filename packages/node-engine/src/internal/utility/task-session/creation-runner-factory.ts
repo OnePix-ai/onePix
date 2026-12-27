@@ -1,3 +1,4 @@
+import { productionRateLimitPolicy } from "@onepix/dsh-integration";
 import {projectDecisionReader} from "./creation-session-search.js";
 import { computeCommand } from "./creation-compute.js";
 import { addressedDecision, type TeamFrame } from "./creation-team.js";
@@ -634,6 +635,8 @@ export class DesktopCreationRunnerFactory {
         lookupCancelledAction:(action,decision,signal)=>lookupCancelledResearchAction(entry.dependencies.cancelledResearchLookup,action,decision,signal),
         conversationModelDigest:digest(model.identity),
         maxNoProgressRetries:original.budget.max_no_progress_retries??2,
+        rateLimitPolicy:productionRateLimitPolicy,
+        modelId:model.identity.selection.model_id,
         ...(policy?.schema_version===2?{executionTimePolicy:policy.active_time}:{}),
         ...(this.dependencies.phaseFeedback?{phaseFeedback:this.dependencies.phaseFeedback.forRunner({modelDigest:digest(model.identity),verify:async(current,active)=>{active.throwIfAborted();await verifyOwner(current);if(!executionOpen)throw Error("creation_resource_execution_closed");},resources:resourcePort.resolve})}:{}),
         sessions: entry.sessions,

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { runProductionConversation, type ProductionTool } from "../src/index.js";
+import { productionRateLimitPolicy, runProductionConversation, type ProductionTool } from "../src/index.js";
+import { ProductionModel } from "../src/production-model.js";
 
 const lookup: ProductionTool = {
   name: "take_lookup", description: "Find an admitted shot.",
@@ -8,6 +9,14 @@ const lookup: ProductionTool = {
 };
 
 describe("production conversation", () => {
+  it("shares the registered DSH provider's bounded RATE_LIMIT policy with the host", () => {
+    const adapter = new ProductionModel({sessionId:"test", prompt:"test", model:"test", tools:[], stepLimit:1,
+      complete:async()=>({text:"done"})});
+    const policy = adapter.providerRetryPolicy("onepix");
+    expect(policy).toMatchObject({mode:"normal", retryableCodes:expect.arrayContaining(["RATE_LIMIT"])});
+    expect(productionRateLimitPolicy).toMatchObject({initialDelayMs:15_000, maxDelayMs:120_000,
+      jitterRatio:policy?.jitterRatio, maxRetries:policy?.mode==="normal"?policy.maxRetries:0});
+  });
   it.each(["allow", "deny", "invalid", "offline"] as const)("requires a DSH review before any tool effect (%s)", async outcome => {
     const trace: string[] = [];
     const run = runProductionConversation({

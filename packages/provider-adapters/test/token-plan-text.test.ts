@@ -648,6 +648,17 @@ describe("Token Plan Text adapter", () => {
   });
 });
 
+it("passes 429 quota evidence from Token Plan chat without exposing the request ID", async () => {
+  const { adapter, http } = adapterFor({
+    code: "Throttling.AllocationQuota", request_id: "6d213b00-55df-4b43-914e-9636b4df7361",
+  }, 429);
+  await expect(adapter.generate(REQUEST, new AbortController().signal)).rejects.toMatchObject({
+    failure: { code: "RATE_LIMITED", model_id: MODEL.model_id, retryable: false, retry_after_ms: 1_000,
+      rate_limit_diagnostic: { reason: "quota", request_id_hash: "5f4f32bc5063" } },
+  });
+  expect(http.requests).toHaveLength(1);
+});
+
 it("classifies an explicit Token Plan chat context-window rejection", async () => {
   const { adapter, http } = adapterFor({ error: { code: "context_length_exceeded", message: "private prompt" } }, 400);
   await expect(adapter.generate(REQUEST, new AbortController().signal)).rejects.toMatchObject({ failure: { code: "UPSTREAM_REJECTED", detail: "context_window_exceeded", retryable: false } });

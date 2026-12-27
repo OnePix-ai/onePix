@@ -2,7 +2,7 @@ import { projectCreationResourceReceipt, projectCreationResourceApplication } fr
 import { createHash } from "node:crypto";
 import { projectCreationJournalPage } from "@onepix/agent-execution";
 import { creationJournalEventSchema, type CreationJournalEventV2, type CreationJournalStore } from "@onepix/agent-contracts";
-import { isCreationResourceMaintenance, taskConversationEventSchema, taskSessionIdSchema, type TaskConversationEventV1, type TaskSessionId } from "@onepix/domain";
+import { isCreationResourceMaintenance, taskConversationEventSchema, taskSessionIdSchema, type ConversationModelRateLimit, type TaskConversationEventV1, type TaskSessionId } from "@onepix/domain";
 import type { TaskConversationPage, TaskConversationPageQuery, TaskConversationStore } from "@onepix/application";
 
 type ConversationFailure = Extract<TaskConversationEventV1["payload"], { type: "assistant.failure" }>;
@@ -32,6 +32,9 @@ const outputFailures: Readonly<Record<string, Pick<ConversationFailure, "code" |
 });
 function modelFailure(payload: Extract<CreationJournalEventV2["payload"], { type: "model.failure" }>): ConversationFailure {
   const [,code,diagnostic] = modelFailurePattern.exec(payload.message)!;
+  if (code === "RATE_LIMITED" && payload.rate_limit?.reason === "quota") {
+    return {type:"assistant.failure", stage:"conversation", code:"PROVIDER_RATE_LIMITED", reason:"provider_quota_exceeded", retryable:false};
+  }
   if (code === "CONFIG_INVALID" && (payload.configuration_issue || payload.provider_phase === "connect")) {
     return { type: "assistant.failure", stage: "conversation", code, reason: payload.configuration_issue ?? "provider_connection_configuration_invalid", retryable: false };
   }
@@ -46,6 +49,53 @@ function capabilityNotice(text: string) {
   if (!code) return undefined;
   const paused = code === "recovery_exhausted" || code === "repeated_success_no_progress";
   return { type: "system.notice", notice: paused ? "creation_no_progress" : "process_unavailable", code } as const;
+}
+
+function modelRateLimit(payload: CreationJournalEventV2["payload"], previousAttempts = 0): ConversationModelRateLimit | undefined {
+  if (payload.type === "context.compaction.failure" && payload.reason === "request_failed" &&
+      !payload.unknown && payload.provider_code === "RATE_LIMITED") {
+    return payload.rate_limit ?? {schema_version:1, reason:"unknown", attempt:1, outcome:"limited"};
+  }
+  if (payload.type === "model.failure" && payload.message === "Model request failed: RATE_LIMITED") return payload.rate_limit;
+  if (payload.type !== "model.retry") return;
+  if (payload.rate_limit) return payload.rate_limit;
+  if (payload.reason === "Retry explicit temporary model rejection: RATE_LIMITED") {
+    return {schema_version:1, reason:"unknown", attempt:previousAttempts + 1, outcome:"limited"};
+  }
+}
+
+/** Retain just the consecutive rejection count and the cause of its immediate pause.
+ * A later page can begin at the control notice, after the request and yield. */
+function createRateLimitProjection() {
+  let prior: {
+    stage: CreationJournalEventV2["stage"]; revision: number; run: string; conversation: string | undefined;
+    limit: ConversationModelRateLimit; compaction: boolean; notice?: string;
+  } | undefined;
+  return (event: CreationJournalEventV2): ConversationModelRateLimit | undefined => {
+    const p = event.payload;
+    if (prior && (prior.stage !== event.stage || prior.revision !== event.document_revision ||
+        "continuation_id" in p && (p.continuation_id !== prior.run ||
+          ("conversation_id" in p ? p.conversation_id : undefined) !== prior.conversation))) prior = undefined;
+    if (p.type === "model.retry" || p.type === "model.failure" || p.type === "context.compaction.failure") {
+      const limit = modelRateLimit(p, prior?.limit.outcome === "limited" && !prior.compaction ? prior.limit.attempt : 0);
+      prior = limit && {stage:event.stage, revision:event.document_revision, run:p.continuation_id, conversation:p.conversation_id,
+        limit, compaction:p.type === "context.compaction.failure"};
+      return limit;
+    }
+    if (!prior) return;
+    if (!prior.compaction && prior.limit.outcome === "limited" && (p.type === "model.request" ||
+        p.type === "execution.time.reserve" || p.type === "execution.time.settle")) return;
+    const last = prior;
+    prior = undefined;
+    const expectedPause = last.compaction ? "context_compaction_failed" : last.limit.outcome === "limited"
+      ? "recovery_exhausted" : last.limit.outcome === "paused" ? "model_request_failed" : undefined;
+    if ((p.type === "continuation.yield" || p.type === "conversation.finish") && !last.notice && p.reason === expectedPause) {
+      prior = {...last, limit:{...last.limit, outcome:"paused"}, notice:p.reason};
+      return;
+    }
+    if (last.notice && p.type === "control.notice" && !p.restart_recovery &&
+        p.text === `Creation capability unavailable: ${last.notice}`) return last.limit;
+  };
 }
 
 export function isCreationConversationEvent(event: CreationJournalEventV2): boolean {
@@ -88,7 +138,7 @@ export function currentCreationPlanningReply(events: readonly CreationJournalEve
 }
 
 /** Shared by page presentation and original-message evidence; internal notices are not user messages. */
-export function projectCreationConversationEvent(raw: CreationJournalEventV2, resourceActivity?: Extract<TaskConversationEventV1["payload"], { type: "resource.activity" }>, originalDecision?: CreationJournalEventV2, relatedEvents:readonly CreationJournalEventV2[]=[]): TaskConversationEventV1 | undefined {
+export function projectCreationConversationEvent(raw: CreationJournalEventV2, resourceActivity?: Extract<TaskConversationEventV1["payload"], { type: "resource.activity" }>, originalDecision?: CreationJournalEventV2, relatedEvents:readonly CreationJournalEventV2[]=[], rateLimit?: ConversationModelRateLimit): TaskConversationEventV1 | undefined {
   const event = creationJournalEventSchema.parse(raw), payload = event.payload;
   // Internal control text contains authority data and is deliberately not displayed.
   const card = projectCreationJournalPage(event.task_session_id,{items:[event]}, {display_text:text=>text,related_events:relatedEvents}).items[0];
@@ -104,6 +154,7 @@ export function projectCreationConversationEvent(raw: CreationJournalEventV2, re
       ...(card.summary && {summary:card.summary}), ...(card.collaboration && {collaboration:card.collaboration})}
     : undefined);
   if (!visible) return undefined;
+  const rate_limit = rateLimit ?? modelRateLimit(payload);
   const requestId = payload.type === "model.request" || payload.type === "context.compaction.request" || payload.type === "phase.feedback.request"
     ? event.event_id : "request_event_id" in payload ? payload.request_event_id : undefined;
   return taskConversationEventSchema.parse({
@@ -112,7 +163,7 @@ export function projectCreationConversationEvent(raw: CreationJournalEventV2, re
       ...(requestId && card?.kind === "process" ? {request_event_id:requestId} : {}),
       ...(payload.type==="recovery.chat.reply"?{reply_to_event_id:payload.message_event_id}:{}),document_revision:event.document_revision,stage:event.stage},
     event_id: `task_session_event_${createHash("sha256").update(JSON.stringify(event.event_id)).digest("hex").slice(0, 26)}`,
-    sequence: event.sequence, timestamp: event.timestamp, payload: visible,
+    sequence: event.sequence, timestamp: event.timestamp, payload: rate_limit ? {...visible, rate_limit} : visible,
   });
 }
 
@@ -125,6 +176,7 @@ export function createConversationProjection(
   defer?: (decode: DecodeConversationRow) => void,
 ) {
   const decisions = new Map<string, CreationJournalEventV2>(), requests = new Map<string, CreationJournalEventV2>();
+  const projectRateLimit = createRateLimitProjection();
   // The journal permits one outstanding action in each lane. Pin its original
   // decision even if many nested requests arrive before its receipt.
   const actions = new Map<"outer" | "nested", { action: CreationJournalEventV2; decision: CreationJournalEventV2 | undefined }>();
@@ -134,6 +186,7 @@ export function createConversationProjection(
       actions.clear(); decisions.clear(); requests.clear();
     }
     const p = event.payload;
+    const rateLimit = projectRateLimit(event);
     const lane = "conversation_id" in p && p.conversation_id !== undefined ? "nested" : "outer";
     if (p.type === "model.decision") decisions.set(event.event_id, event);
     if (p.type === "action.intent") actions.set(lane,{action:event,decision:decisions.get(p.decision_event_id)});
@@ -159,7 +212,7 @@ export function createConversationProjection(
       const activity = mode === "live" ? undefined :
         projectCreationResourceReceipt(event, action, decision) ?? projectCreationResourceApplication(event, action, decision);
       return projectCreationConversationEvent(event, activity, replyDecision,
-        [decision,action,request].filter((item):item is CreationJournalEventV2=>item!==undefined));
+        [decision,action,request].filter((item):item is CreationJournalEventV2=>item!==undefined), rateLimit);
     };
     if (!defer) return decode();
     defer(decode);

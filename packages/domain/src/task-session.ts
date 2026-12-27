@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {taskAgentFileReferenceSchema,taskMessageImagesSchema} from "./task-file-reference.js";
 import {creationProcessSummarySchema} from "./creation-process-summary.js";
+import { conversationModelRateLimitSchema } from "./model-rate-limit.js";
 import { collaborationProgressSchema } from "./collaboration-progress.js";
 import { resourceActivityPayloadSchema } from "./resource-activity.js";
 import { creationStageSchema } from "./creation-policy.js";
@@ -338,6 +339,7 @@ const taskConversationPayloadSchema = z.discriminatedUnion("type", [
     status:z.enum(["running","completed","failed","unknown","yielded","cancelled"]),
     review:z.boolean(),
     summary:creationProcessSummarySchema.optional(),
+    rate_limit: conversationModelRateLimitSchema.optional(),
     collaboration:collaborationProgressSchema.optional(),
   }).strict(),
   z.object({
@@ -345,6 +347,7 @@ const taskConversationPayloadSchema = z.discriminatedUnion("type", [
     reason: z.string().regex(/^[a-z0-9_]{1,64}$/u).optional(),
     retryable: z.boolean(),
     stage: z.enum(["context", "conversation", "planning", "cancellation"]),
+    rate_limit: conversationModelRateLimitSchema.optional(),
     type: z.literal("assistant.failure"),
   }).strict(),
   z.object({
@@ -387,6 +390,7 @@ const taskConversationPayloadSchema = z.discriminatedUnion("type", [
       "task_cancelled",
     ]),
     type: z.literal("system.notice"),
+    rate_limit: conversationModelRateLimitSchema.optional(),
   }).strict(),
 ]);
 

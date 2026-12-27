@@ -2,6 +2,7 @@ import type { TaskConversationEventV1, TaskSessionOutcome, TaskSessionPhase } fr
 import type { TaskResourceUsageV1 } from "./task-resource-usage.js";
 import { collaborationIndex, collaborationReceiptSchema, effectiveCollaborationStatus } from "./collaboration-progress.js";
 import { creationProcessSummarySchema } from "./creation-process-summary.js";
+import { conversationModelRateLimitSchema } from "./model-rate-limit.js";
 
 type Event = TaskConversationEventV1;
 type Page = {
@@ -27,6 +28,9 @@ const publicSummary = creationProcessSummarySchema.strip();
  * include message bodies, summaries of conversation text, files or tool I/O. */
 function receipt(event: Event, turn: number, requestNumber: number | undefined) {
   const {event_id, sequence, timestamp, payload, creation} = event;
+  const rateLimit = "rate_limit" in payload && payload.rate_limit
+    ? conversationModelRateLimitSchema.safeParse(payload.rate_limit).data : undefined;
+  const diagnostic = rateLimit ? {rate_limit:rateLimit} : {};
   const base = {event_id, sequence, timestamp, turn, ...(requestNumber && {request_number:requestNumber}), ...(creation && {
     stage:creation.stage, document_revision:creation.document_revision,
     ...(creation.action_event_id && /^[\w.:-]{1,128}$/u.test(creation.action_event_id) && {action_event_id:creation.action_event_id}),
@@ -37,7 +41,7 @@ function receipt(event: Event, turn: number, requestNumber: number | undefined) 
       // Reproject even structurally typed input. Never pass a producer's object
       // through to inspect or the clipboard with additional, unvalidated keys.
       const summary = payload.summary && publicSummary.safeParse(payload.summary);
-      return {...base, type:payload.type, status:payload.status,
+      return {...base, ...diagnostic, type:payload.type, status:payload.status,
         ...(payload.collaboration && {collaboration:collaborationReceiptSchema.parse(payload.collaboration)}),
         ...(labels.has(payload.label) && {label:payload.label}), ...(summary?.success && {summary:summary.data})};
     }
@@ -46,9 +50,9 @@ function receipt(event: Event, turn: number, requestNumber: number | undefined) 
     case "resource.activity":
       return {...base, type:payload.type, actions:payload.activities.map(item=>item.action)};
     case "system.notice":
-      return {...base, type:payload.type, notice:payload.notice, ...(payload.code && {code:payload.code})};
+      return {...base, ...diagnostic, type:payload.type, notice:payload.notice, ...(payload.code && {code:payload.code})};
     case "assistant.failure":
-      return {...base, type:payload.type, code:payload.code, failure_stage:payload.stage, retryable:payload.retryable};
+      return {...base, ...diagnostic, type:payload.type, code:payload.code, failure_stage:payload.stage, retryable:payload.retryable};
     case "run.linked":
       return {...base, type:payload.type, task_id:payload.task_id};
     case "plan.linked":

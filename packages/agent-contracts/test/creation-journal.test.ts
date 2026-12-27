@@ -61,6 +61,21 @@ describe("creator journal admission", () => {
     const failed = reduceCreationJournal(second, event(4, { type: "model.failure", continuation_id: "run:1", request_event_id: "event:3", message: "failed" }));
     expect(() => reduceCreationJournal(failed, request(5))).toThrow();
   });
+  it("binds a rate-limit wait to a rejected model call and refuses contradictory diagnostics", () => {
+    const head=reduceCreationJournal(reduceCreationJournal(undefined,start),request(1));
+    const binding={continuation_id:"run:1",request_event_id:"event:1"};
+    const rate_limit={schema_version:1,http_status:429,attempt:1,reason:"tokens",outcome:"retrying",
+      delay_ms:15000,retry_at:"2026-09-07T00:00:15.000Z"};
+    const retry={type:"model.retry",...binding,reason:"Retry explicit temporary model rejection: RATE_LIMITED",rate_limit};
+    expect(reduceCreationJournal(head,event(2,retry)).continuation?.model_calls).toBe(1);
+    for(const change of [{reason:"quota"},{delay_ms:120001},{attempt:0},{request_id_hash:"raw provider identifier"},
+        {retry_after_ms:60_000},{reset_after_ms:16_000},{model_id:"sk-secret"},{detail:"untrusted text"}]){
+      expect(()=>reduceCreationJournal(head,event(2,{...retry,rate_limit:{...rate_limit,...change}}))).toThrow();
+    }
+    expect(()=>reduceCreationJournal(head,event(2,{...retry,reason:"Retry a context error"}))).toThrow();
+    expect(()=>reduceCreationJournal(head,event(2,{type:"model.failure",...binding,message:"Model request failed: CONFIG_INVALID",
+      rate_limit:{schema_version:1,reason:"tokens",attempt:1,outcome:"paused"}}))).toThrow();
+  });
   it("rejects unbounded or model-shaped host control fields", () => {
     expect(() => event(0, { ...start.payload, model_call_limit: Infinity })).toThrow();
     expect(() => event(0, { ...start.payload, approval: true })).toThrow();

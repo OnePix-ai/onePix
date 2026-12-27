@@ -23,6 +23,7 @@ export interface WorkspacePathPolicy {
 export const workspaceOperationSchema = z.enum(["list", "stat", "search", "read", "write", "patch", "mkdir", "copy", "move", "trash", "restore", "import", "export"]);
 const base = { schema_version: z.literal(1), root_id: opaque };
 const path = { ...base, path: workspaceRelativePathSchema };
+export const workspaceReadLocatorSchema = z.object({ root_id: base.root_id, path: path.path }).strict();
 const sourceKind = z.enum(["file", "directory"]).default("file");
 const text = z.string().max(262144).refine(value => value.isWellFormed() && new TextEncoder().encode(value).byteLength <= 262144);
 const patchIndex = z.number().int().min(0).max(262144);

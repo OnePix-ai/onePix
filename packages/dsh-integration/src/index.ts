@@ -13,7 +13,7 @@ export { runIndependentWork } from "./independent-work.js";
 export { collaborate, delegateReviews } from "./collaboration.js";
 export { runIsolatedCompute } from "./compute.js";
 export {
-  ProductionReviewError, type ModelToolCall, type ModelMessage, type ProductionToolSchema, type ProductionTool,
+  ProductionReviewError, productionRateLimitPolicy, type ModelToolCall, type ModelMessage, type ProductionToolSchema, type ProductionTool,
   type ModelStep, type ProductionConversation, type ProductionReviewRequest,
 } from "./production-model.js";
 

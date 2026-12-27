@@ -30,7 +30,7 @@ import { taskConversationTiming } from "./task-conversation-timing.js";
 import { localCompositionScope, requiresConversationDefaults } from "./creation-defaults.js";
 import type { AgentModelOverrides } from "@onepix/agent-contracts";
 import { projectOriginalResume, type AgentPlanSummaryV1, type TaskSessionDetailViewV1 } from "@onepix/contracts";
-import {creationDirection, currentTaskComposition, isConversationRecoveryRequest, isCreationResourceMaintenance, type ManagedReference, type ResourceActivity, type TaskAgentCompositionV1 } from "@onepix/domain";
+import {creationDirection, currentTaskComposition, isConversationRecoveryRequest, isCreationResourceMaintenance, type ConversationModelRateLimit, type ManagedReference, type ResourceActivity, type TaskAgentCompositionV1 } from "@onepix/domain";
 import {
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -51,6 +51,7 @@ import {appendAgentFileReference,type TaskFileReferenceTarget} from "./task-file
 import { newTaskSessionOperationId } from "./task-session-identities.js";
 import { agentDiagnosticFailureLabel } from "./agent-failure-format.js";
 import { formatTaskConversationFailure } from "./task-failure-format.js";
+import { formatModelRateLimit } from "./model-rate-limit.js";
 import {
   projectTaskConversation,
   type TaskConversationActivity,
@@ -701,10 +702,11 @@ export function AgentTaskConversation({
           const transientReply = !turn.user.recoveryControl && streamingReply?.turnSequence === turn.user.sequence
             ? streamingReply
             : undefined;
+          const summarized = summarizedPauseSteps(turn.items);
           const visibleItems = turn.items.filter(item => {
             if (isCollaborationProgress(item.payload)) return collaborations.panels.has(item.event_id);
             const group = operations.get(item.event_id);
-            return !group || group.first.event_id === item.event_id;
+            return !summarized.has(group?.current.event_id ?? item.event_id) && (!group || group.first.event_id === item.event_id);
           });
           const tail = turn.items.at(-1);
           const activeStep = latest && active && tail?.payload.type === "creation.stage" && tail.payload.status === "running"
@@ -729,7 +731,7 @@ export function AgentTaskConversation({
                   <div className="agent-message-bubble task-session-assistant-bubble">
                     <TurnElapsed turn={turn} active={latest&&active} complete={detail.conversation_next_cursor===undefined}/>
                     {turn.items.some(item=>item.creation)?null:<TurnProcessDisclosure activities={turn.activities} live={latest && active} />}
-                    {historyRows(visibleItems, operations, interruptedId).map(first=>{
+                    {historyRows(visibleItems, operations, interruptedId, activeStep).map(first=>{
                       if (Array.isArray(first)) {
                         const following = latest && active && first.at(-1) === visibleItems.at(-1);
                         return (
@@ -776,7 +778,10 @@ export function AgentTaskConversation({
                       </div>
                     )}
                     {turn.failure === undefined ? null : <TurnFailure failure={turn.failure} />}
-                    {otherNotices.map((notice, noticeIndex) => (
+                    {otherNotices.map((notice, noticeIndex) => notice.rate_limit ? (
+                      <RateLimitPause key={`${notice.notice}:${String(noticeIndex)}`} limit={notice.rate_limit}
+                        compaction={notice.code==="context_compaction_failed"} />
+                    ) : (
                       <p key={`${notice.notice}:${String(noticeIndex)}`} role="alert">
                         {notice.code === "recovery_exhausted" &&
                           (notice.notice === "creation_no_progress" || notice.notice === "process_unavailable")
@@ -935,12 +940,13 @@ export function AgentTaskConversation({
 
 /** Group only contiguous routine steps. Do not move
  * previews, replies, planning decisions, unresolved work or error receipts. */
-function historyRows(items: TaskConversationEventV1[], operations: ReturnType<typeof conversationOperations>, interruptedId?: string) {
+function historyRows(items: TaskConversationEventV1[], operations: ReturnType<typeof conversationOperations>, interruptedId?: string, activeStep?: string) {
   const rows:(TaskConversationEventV1 | TaskConversationEventV1[])[]=[];
   for (const first of items) {
     const current=operations.get(first.event_id)?.current ?? first;
     const {payload}=current;
     if (current.event_id !== interruptedId && payload.type==="creation.stage" && !payload.review && !payload.summary?.disposition &&
+        !(payload.rate_limit && current.event_id === activeStep) &&
         (payload.status==="running" || payload.status==="completed") &&
         /^(?:Model |Action |Context compaction )/u.test(payload.label)) {
       const prior=rows.at(-1);
@@ -994,8 +1000,34 @@ function TurnProcessDisclosure({
   );
 }
 
+/** Retain diagnostic steps for timing and trace, showing only the adjacent alert in the conversation. */
+function summarizedPauseSteps(items:readonly TaskConversationEventV1[]) {
+  const steps = new Set<string>();
+  for (const [index,item] of items.entries()) {
+    if (item.payload.type !== "creation.stage" || item.payload.status !== "yielded") continue;
+    const before = items[index-1], after = items[index+1]?.payload;
+    if (before?.payload.type === "assistant.failure" && before.payload.rate_limit) steps.add(item.event_id);
+    if (after?.type !== "system.notice" || !after.rate_limit) continue;
+    steps.add(item.event_id);
+    if (after.code === "context_compaction_failed" && before?.payload.type === "creation.stage" &&
+        before.payload.summary?.operation === "compaction" && before.payload.rate_limit) steps.add(before.event_id);
+  }
+  return steps;
+}
+
+function RateLimitPause({limit,compaction}: {limit:ConversationModelRateLimit;compaction?:boolean}): React.JSX.Element {
+  const {t,locale} = useI18n();
+  const {title,details,action} = formatModelRateLimit(limit,t,locale,compaction);
+  return <div className="task-session-turn-failure" role="alert">
+    <strong>{title}</strong>
+    {details && <p>{details}</p>}
+    <p>{action}</p>
+  </div>;
+}
+
 function TurnFailure({ failure }: { readonly failure: TaskConversationFailure }): React.JSX.Element {
   const { t } = useI18n();
+  if (failure.rate_limit) return <RateLimitPause limit={failure.rate_limit} />;
   const label = formatTaskConversationFailure(failure, t);
   return (
     <div className="task-session-turn-failure" role="alert">

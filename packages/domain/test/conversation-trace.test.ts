@@ -2,6 +2,21 @@ import { expect, it } from "vitest";
 import { isCollaborationAddress, collaborationIndex, conversationTrace, taskConversationEventSchema, type CollaborationProgress, type TaskConversationEventV1 } from "../src/index.js";
 
 const session = "task_session_" + "s".repeat(26);
+it("publishes only bounded model rate limit evidence in inspect and trace copies",()=>{
+  const rate_limit = {schema_version:1, http_status:429, reason:"tokens", outcome:"paused", attempt:3,
+    request_id_hash:"0123456789ab", model_id:"provider/text-model:latest", retry_after_ms:5_000, retry_at:"2026-12-01T00:00:05Z"} as const;
+  const failed=event(1,{type:"assistant.failure",stage:"conversation",code:"PROVIDER_RATE_LIMITED",retryable:true,rate_limit});
+  expect(taskConversationEventSchema.parse(failed).payload).toMatchObject({rate_limit});
+  const trace=conversationTrace({task_session_id:session,conversation:[failed]});
+  expect(trace.events).toMatchObject([{type:"assistant.failure",code:"PROVIDER_RATE_LIMITED",rate_limit}]);
+  for(const patch of [{model_id:"sk-private-key"}, {model_id:"text:sk-private-key"}, {model_id:"provider/github_pat_private"},
+    {model_id:"https://host/private"}, {model_id:"../secret"}, {model_id:"private prompt"},
+    {request_id_hash:"raw-private"}, {message:"private"}, {attempt:0}, {delay_ms:-1}, {retry_at:"private"}]) {
+    const unsafe={...failed,payload:{...failed.payload,rate_limit:{...rate_limit,...patch}}};
+    expect(taskConversationEventSchema.safeParse(unsafe).success).toBe(false);
+    expect(JSON.stringify(conversationTrace({task_session_id:session,conversation:[unsafe]}))).not.toMatch(/private|secret/);
+  }
+});
 function event(sequence: number, payload: TaskConversationEventV1["payload"], action?: string): TaskConversationEventV1 {
   return {
     schema_version: 1, task_session_id: session, sequence, payload,

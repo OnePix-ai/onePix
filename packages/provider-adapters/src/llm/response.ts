@@ -20,6 +20,7 @@ import type { ProviderHttpResponse } from "../http/contracts.js";
 import type { LlmProtocolBinding } from "./binding.js";
 import { normalizeDashScopeChat, usesDashScopeChat } from "./bailian.js";
 import { catalogModalities } from "./catalog-modalities.js";
+import { rateLimitDiagnostic } from "./rate-limit.js";
 import { validateLlmRequestAuthority } from "./request.js";
 import {observeChatOutput,outputFailureDiagnostic,completedOutputDiagnostic,markTextOutputError,readTextOutputDiagnostic} from "../core/text-output-diagnostic.js";
 
@@ -258,11 +259,12 @@ export function snapshotLlmHttpResponse(
 
 export function snapshotLlmHttpResponseMetadata(
   response: ProviderHttpResponse,
-): Readonly<Pick<ProviderHttpResponse, "headers" | "status">> {
+) {
   const snapshot = inspectLlmHttpResponse(response);
   return Object.freeze({
     headers: snapshot.headers,
     status: snapshot.status,
+    ...(snapshot.status === 429 ? { rate_limit_diagnostic: rateLimitDiagnostic(snapshot) } : {}),
   });
 }
 

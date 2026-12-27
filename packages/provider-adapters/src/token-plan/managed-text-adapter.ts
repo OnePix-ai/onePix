@@ -32,9 +32,10 @@ import type {
 import { composeProviderRequestTarget } from "../http/request-target.js";
 import type { ProviderHttpTransport } from "../node/http-transport.js";
 import {
+  LlmProviderOperations,
   snapshotLlmAdapterDependencies,
   type LlmAdapterDependencies,
-} from "../llm/adapter.js";
+} from "../llm/operations.js";
 import {
   parseBoundedProviderJson,
   snapshotLlmHttpResponse,
@@ -69,6 +70,7 @@ export class TokenPlanManagedTextAdapter implements ManagedTextGenerationPort {
   readonly #model: ModelDescriptor;
   readonly #profile: SafeProviderProfileV4;
   readonly #text: TokenPlanTextAdapter;
+  readonly #operations: LlmProviderOperations;
 
   constructor(
     profileValue: unknown,
@@ -95,6 +97,7 @@ export class TokenPlanManagedTextAdapter implements ManagedTextGenerationPort {
       this.#profile = profile;
       this.#model = model;
       this.#dependencies = snapshotLlmAdapterDependencies(dependenciesValue);
+      this.#operations = new LlmProviderOperations(profile, this.#dependencies);
       this.#text = new TokenPlanTextAdapter(profile, model, dependenciesValue);
     } catch {
       throw invalidAdapter();
@@ -154,7 +157,7 @@ export class TokenPlanManagedTextAdapter implements ManagedTextGenerationPort {
               request.correlation_id,
               request.selection.model_id,
             );
-            let metadata: Readonly<Pick<ProviderHttpResponse, "headers" | "status">>;
+            let metadata: ReturnType<typeof snapshotLlmHttpResponseMetadata>;
             try {
               metadata = snapshotLlmHttpResponseMetadata(transportResponse);
             } catch {
@@ -169,7 +172,7 @@ export class TokenPlanManagedTextAdapter implements ManagedTextGenerationPort {
                 detail: "context_window_exceeded",
               }));
             }
-            this.#throwForStatus(
+            this.#operations.throwForStatus(
               metadata,
               request.correlation_id,
               request.selection.model_id,
@@ -302,46 +305,6 @@ export class TokenPlanManagedTextAdapter implements ManagedTextGenerationPort {
     }
   }
 
-  #throwForStatus(
-    response: Readonly<Pick<ProviderHttpResponse, "headers" | "status">>,
-    correlationId: string,
-    modelId: string,
-  ): void {
-    if (response.status >= 200 && response.status < 300) return;
-    if (response.status === 401) {
-      throw this.#failure(
-        "AUTHENTICATION_FAILED",
-        correlationId,
-        modelId,
-        "submit",
-        false,
-      );
-    }
-    if (response.status === 403) {
-      throw this.#failure("PERMISSION_DENIED", correlationId, modelId, "submit", false);
-    }
-    if (response.status === 429) {
-      throw this.#failure(
-        "RATE_LIMITED",
-        correlationId,
-        modelId,
-        "submit",
-        true,
-        parseRetryAfter(response.headers["retry-after"], this.#dependencies.clock.now()),
-      );
-    }
-    if (response.status >= 500 && response.status <= 599) {
-      throw this.#failure(
-        "UPSTREAM_UNAVAILABLE",
-        correlationId,
-        modelId,
-        "submit",
-        true,
-      );
-    }
-    throw this.#failure("UPSTREAM_REJECTED", correlationId, modelId, "submit", false);
-  }
-
   #outputInvalid(correlationId: string, modelId: string,cause?:unknown): ProviderOperationError {
     const output_diagnostic=readTextOutputDiagnostic(cause);
     return new ProviderOperationError(createProviderFailure({
@@ -363,7 +326,6 @@ export class TokenPlanManagedTextAdapter implements ManagedTextGenerationPort {
     modelId: string,
     phase: "cancel" | "configure" | "connect" | "submit",
     retryable: boolean,
-    retryAfterMs?: number,
   ): ProviderOperationError {
     return new ProviderOperationError(createProviderFailure({
       adapter: this.#profile.adapter,
@@ -373,7 +335,6 @@ export class TokenPlanManagedTextAdapter implements ManagedTextGenerationPort {
       model_id: modelId,
       phase,
       provider_id: this.#profile.provider_id,
-      ...(retryAfterMs === undefined ? {} : { retry_after_ms: retryAfterMs }),
       retryable,
     }));
   }
@@ -434,18 +395,6 @@ function createAbortableSleeper(clock: ProviderSemaphoreClock): {
       });
     },
   };
-}
-
-function parseRetryAfter(value: string | undefined, nowMs: number): number | undefined {
-  if (value === undefined || value.length === 0) return undefined;
-  if (/^(?:0|[1-9][0-9]{0,14})$/u.test(value)) {
-    const milliseconds = Number(value) * 1_000;
-    return Number.isSafeInteger(milliseconds) ? milliseconds : undefined;
-  }
-  const retryAtMs = Date.parse(value);
-  if (!Number.isFinite(retryAtMs)) return undefined;
-  const delayMs = retryAtMs - nowMs;
-  return Number.isSafeInteger(delayMs) ? Math.max(0, delayMs) : undefined;
 }
 
 function transportFailureCode(code: ProviderFailureCode): ProviderFailureCode {

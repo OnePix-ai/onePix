@@ -5,6 +5,7 @@ import {
   isModelCapabilityCandidate,
   ProviderOperationError,
   TextGenerationImagesUnavailableError,
+  type CredentialLease,
   type ModelDescriptor,
   type ProviderSnapshotId,
   type SafeProviderProfileV4,
@@ -29,12 +30,15 @@ import {
   type LlmProtocolBinding,
   type ProviderSemaphoreClock,
 } from "@onepix/provider-adapters";
-import type {
-  ProviderHttpRequestInput,
-  ProviderHttpResponse,
-  ProviderHttpStreamResponse,
+import {
+  ProviderEndpointPolicy,
+  ProviderHttpTransport,
+  type ProviderHttpRequestInput,
+  type ProviderHttpResponse,
+  type ProviderHttpStreamResponse,
 } from "@onepix/provider-adapters/node";
 import { createProviderMediaHttpBoundary } from "@onepix/provider-adapters/node/utility-media-http-boundary";
+import { withProviderHttpTransportRequestExecutor } from "../src/internal/provider-http-transport-test-seam.js";
 
 const ADAPTER = { id: "llm-text", version: "1.0.0" } as const;
 const SNAPSHOT_ID = `provider_snapshot_${"b".repeat(64)}` as ProviderSnapshotId;
@@ -201,11 +205,13 @@ class StreamingHttp extends ScriptedHttp {
   readonly streamRequests: ProviderHttpRequestInput[] = [];
   readonly #chunks: readonly Uint8Array[];
   readonly #status: number;
+  readonly #headers: Readonly<Record<string, string>>;
 
-  constructor(chunks: readonly string[], status = 200) {
+  constructor(chunks: readonly string[], status = 200, headers: Readonly<Record<string, string>> = {}) {
     super();
     this.#chunks = chunks.map((chunk) => new TextEncoder().encode(chunk));
     this.#status = status;
+    this.#headers = headers;
   }
 
   async consumeStream<T>(
@@ -219,7 +225,7 @@ class StreamingHttp extends ScriptedHttp {
       body: (async function* () {
         for (const chunk of chunks) yield chunk;
       })(),
-      headers: {},
+      headers: this.#headers,
       status: this.#status,
     });
   }
@@ -412,6 +418,17 @@ describe("inline image-aware Chat Completions", () => {
     );
     expect(http.requests).toHaveLength(1);
   });
+
+  it("keeps the selected 429 model and does not resubmit without the image", async () => {
+    const http = new ScriptedHttp(response({ model: "private", error: { type: "requests" } }, 429));
+    const { adapter } = adapterFor(http, { profile: provenProfile, resources });
+    const error = await expectFailure(
+      adapter.generateWithImages!({ ...TEXT_REQUEST, selection, images: [image] }, new AbortController().signal),
+      "RATE_LIMITED",
+    );
+    expect(error.failure).toMatchObject({ model_id: selection.model_id, rate_limit_diagnostic: { reason: "requests" } });
+    expect(http.requests).toHaveLength(1);
+  });
 });
 
 async function expectFailure(
@@ -423,6 +440,167 @@ async function expectFailure(
   expect(error).toMatchObject({ failure: { code } });
   return error as ProviderOperationError;
 }
+
+describe("HTTP 429 text diagnostics", () => {
+  const signal = new AbortController().signal;
+
+  it.each(["buffered", "stream"])("retains 429 headers across the %s proxy transport boundary", async kind => {
+    const dispatch = vi.fn(async () => ({
+      body: (async function* () { yield new TextEncoder().encode('{"error":{"message":"private"}}'); })(),
+      statusCode: 429,
+      headers: {
+        "X-Request-ID": "req-Aa1245689", "Retry-After": "1",
+        "X-RateLimit-Remaining-Requests": "0", "X-RateLimit-Reset-Requests": "900ms",
+      },
+    }) as never);
+    const lease: CredentialLease = { use: consume => consume(new TextEncoder().encode("private")) };
+    const http = new ProviderHttpTransport(withProviderHttpTransportRequestExecutor({
+      credentialResolver: { resolve: async () => lease },
+      endpointPolicy: new ProviderEndpointPolicy({
+        lookup: async host => [{ address: host === "127.0.0.1" ? host : "93.184.216.34", family: 4 }],
+      }),
+    }, dispatch));
+    const clock = new ManualClock();
+    const adapter = new LlmTextAdapter({
+      ...OPENAI_PROFILE,
+      endpoint: { kind: "https", origin: "https://api.openai.com", proxy: { origin: "http://127.0.0.1:10808" } },
+    }, OPENAI_MODEL, OPENAI_BINDING, {
+      clock, http, concurrency: new ProviderConcurrencyRegistry(clock), snapshot_id: SNAPSHOT_ID,
+    });
+    const error = await expectFailure(kind === "stream"
+      ? adapter.stream(TEXT_REQUEST, signal)[Symbol.asyncIterator]().next()
+      : adapter.generate(TEXT_REQUEST, signal), "RATE_LIMITED");
+    expect(error.failure).toMatchObject({
+      model_id: OPENAI_MODEL.model_id, retry_after_ms: 1_000,
+      rate_limit_diagnostic: { reason: "requests", reset_after_ms: 900, request_id_hash: "55ff07919c13" },
+    });
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(error)).not.toContain("private");
+  });
+
+  it.each(["sk-secret-token", "a".repeat(129), "https://example.com/private", "x".repeat(65_536)])(
+    "ignores oversized or credential-like 429 identifiers and invalid delays %#", async id => {
+      const { adapter } = adapterFor(new ScriptedHttp({
+        ...response({ error: { type: "tokens" } }, 429),
+        headers: { "x-request-id": id, "x-ratelimit-reset-tokens": "9007199254740992ms", "retry-after": "-1" },
+      }));
+      const error = await expectFailure(adapter.generate(TEXT_REQUEST, signal), "RATE_LIMITED");
+      expect(error.failure.rate_limit_diagnostic).toEqual({ schema_version: 1, http_status: 429, reason: "tokens" });
+      expect(error.failure).not.toHaveProperty("retry_after_ms");
+    },
+  );
+
+  it("projects structured token evidence, one reset, and a hashed upstream ID without resubmission", async () => {
+    const http = new ScriptedHttp({
+      ...response({
+        error: { code: "rate_limit_exceeded", type: "tokens", message: TEXT_REQUEST.prompt },
+        authorization: "Bearer private",
+      }, 429),
+      headers: {
+        "Retry-After": "3",
+        "X-Request-ID": "req-Aa1245689",
+        "x-ratelimit-reset-tokens": "1m2.5s",
+        "x-ratelimit-reset-requests": "5s",
+        "x-untrusted": "private-header",
+      },
+    });
+    const { adapter } = adapterFor(http);
+    const error = await expectFailure(adapter.generate(TEXT_REQUEST, signal), "RATE_LIMITED");
+    expect(error.failure).toEqual({
+      adapter: ADAPTER, code: "RATE_LIMITED", detail: "Provider operation failed",
+      phase: "submit", correlation_id: TEXT_REQUEST.correlation_id, model_id: OPENAI_MODEL.model_id,
+      provider_id: "openai", retryable: true, retry_after_ms: 3_000,
+      rate_limit_diagnostic: {
+        schema_version: 1, http_status: 429, reason: "tokens",
+        reset_after_ms: 62_500, request_id_hash: "55ff07919c13",
+      },
+    });
+    expect(http.requests).toHaveLength(1);
+  });
+
+  it("reads a split JSON error from an SSE request without emitting text or retrying quota exhaustion", async () => {
+    const http = new StreamingHttp([
+      '{"error":{"code":"insufficient_', 'quota","message":"Bearer private"}}',
+    ], 429, { "retry-after": "Thu, 01 Jan 1970 00:00:07 GMT", "ratelimit-reset": "11" });
+    const { adapter } = adapterFor(http);
+    const error = await expectFailure(adapter.stream(TEXT_REQUEST, signal)[Symbol.asyncIterator]().next(), "RATE_LIMITED");
+    expect(error.failure).toMatchObject({
+      model_id: OPENAI_MODEL.model_id, retryable: false, retry_after_ms: 7_000,
+      rate_limit_diagnostic: { schema_version: 1, http_status: 429, reason: "quota", reset_after_ms: 11_000 },
+    });
+    expect(JSON.stringify(error)).not.toContain("private");
+    expect(http.streamRequests).toHaveLength(1);
+    expect(http.requests).toHaveLength(0);
+  });
+
+  it.each([
+    { code: "rate_limit_exceeded", type: "insufficient_quota" },
+    { code: "insufficient_quota", type: "tokens" },
+    { code: "quota_exceeded", type: "requests" },
+  ])("never retries a structured quota refusal with other 429 signals %#", async rejection => {
+    const { adapter } = adapterFor(new ScriptedHttp({
+      ...response({ error: rejection }, 429),
+      headers: { "x-ratelimit-remaining-requests": "0", "retry-after": "1" },
+    }));
+    const error = await expectFailure(adapter.generate(TEXT_REQUEST, signal), "RATE_LIMITED");
+    expect(error.failure).toMatchObject({ retryable: false, rate_limit_diagnostic: { reason: "quota" } });
+  });
+
+  it.each([
+    ["3s", "1m5s", "4", 65_000],
+    ["15s", "1s", "3", 15_000],
+    ["3s", "invalid", "4", 4_000],
+  ] as const)("keeps the latest proven 429 reset across exhausted dimensions %#",
+    async (requests, tokens, generic, expected) => {
+      const { adapter } = adapterFor(new ScriptedHttp({
+        ...response({ error: { code: "rate_limit_exceeded" } }, 429),
+        headers: {
+          "x-ratelimit-remaining-requests": "0", "x-ratelimit-remaining-tokens": "0",
+          "x-ratelimit-reset-requests": requests, "x-ratelimit-reset-tokens": tokens, "ratelimit-reset": generic,
+        },
+      }));
+      const error = await expectFailure(adapter.generate(TEXT_REQUEST, signal), "RATE_LIMITED");
+      expect(error.failure.rate_limit_diagnostic).toEqual({
+        schema_version: 1, http_status: 429, reason: "unknown", reset_after_ms: expected,
+      });
+    },
+  );
+
+  it.each([
+    [{ error: { code: "ModelAccountConcurrentRequestsLimitExceeded" } }, {}, "concurrency"],
+    [{ code: "ModelAccountTpmRateLimitExceeded" }, {}, "tokens"],
+    [{ error: { code: "rate_limit_exceeded", type: "requests" } }, {}, "requests"],
+    [{}, { "x-ratelimit-remaining-requests": "0", "x-ratelimit-remaining-tokens": "10" }, "requests"],
+    [{}, { "x-ratelimit-remaining-requests": "0", "x-ratelimit-remaining-tokens": "0" }, "unknown"],
+    [{ error: { code: "request_rate_limit_exceeded", type: "tokens" } }, {}, "unknown"],
+    [{ error: { code: "rate_limit_exceeded", message: "requests per minute" } }, {}, "unknown"],
+    [{ error: { code: "private", type: "private" } }, { "x-ratelimit-reset-requests": "100ms" }, "unknown"],
+  ] as const)("classifies only unambiguous 429 evidence %#", async (body, headers, reason) => {
+    const { adapter } = adapterFor(new ScriptedHttp({ ...response(body, 429), headers }));
+    const error = await expectFailure(adapter.generate(TEXT_REQUEST, signal), "RATE_LIMITED");
+    expect(error.failure.rate_limit_diagnostic).toEqual({ schema_version: 1, http_status: 429, reason });
+  });
+
+  it.each([
+    '{"code":"insufficient_quota","code":"insufficient_quota"}',
+    '{"error":{"type":"tokens"}',
+    JSON.stringify({ error: { type: "tokens" }, message: "x".repeat(16_384) }),
+  ])("retains the 429 on malformed or oversized wire data and ignores invalid headers %#", async body => {
+    const headers = {
+      "retry-after": "999999999999999", "ratelimit-reset": "999999999999999",
+      "x-request-id": "Bearer private", "x-ratelimit-reset-tokens": "24 days",
+    };
+    const buffered = adapterFor(new ScriptedHttp({ ...rawResponse(body), status: 429, headers }));
+    const streamed = adapterFor(new StreamingHttp([body], 429, headers));
+    for (const error of [
+      await expectFailure(buffered.adapter.generate(TEXT_REQUEST, signal), "RATE_LIMITED"),
+      await expectFailure(streamed.adapter.stream(TEXT_REQUEST, signal)[Symbol.asyncIterator]().next(), "RATE_LIMITED"),
+    ]) {
+      expect(error.failure.rate_limit_diagnostic).toEqual({ schema_version: 1, http_status: 429, reason: "unknown" });
+      expect(error.failure).not.toHaveProperty("retry_after_ms");
+    }
+  });
+});
 
 describe("binding-driven OpenAI chat request", () => {
   it("builds an exact target-only request with byte-stable body and closed credential placement", () => {

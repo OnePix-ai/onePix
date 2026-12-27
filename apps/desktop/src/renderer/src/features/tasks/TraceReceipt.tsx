@@ -21,6 +21,7 @@ export function TraceReceipt({ event }: {
   const parameters: Record<string, unknown> = {};
   const result: Record<string, unknown> = {};
   const failure: Record<string, unknown> = {};
+  if ("rate_limit" in event && event.rate_limit) failure.rate_limit = event.rate_limit;
   if (event.type === "creation.stage") {
     const { stage, document_revision, summary, collaboration } = event;
     if (stage) Object.assign(parameters, { stage, document_revision });

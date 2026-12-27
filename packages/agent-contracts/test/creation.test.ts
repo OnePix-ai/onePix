@@ -112,6 +112,16 @@ describe("creation decision contract", () => {
 });
 
 describe("creation turn context", () => {
+  it("binds a relative workspace locator only to a successful workspace read",()=>{
+    const raw=turn(), workspace_read={root_id:"root_project",path:"剧本/第01集.md"};
+    const observed={...raw.observations[0]!,tool:{id:"workspace.read",version:"1.0.0"},status:"succeeded",
+      source_event:{event_id:"receipt",sequence:8,action_sequence:7,timestamp:"2026-09-07T00:00:00Z",workspace_read}};
+    expect(parseCreationTurn({...raw,observations:[observed]}).observations).toEqual([observed]);
+    for (const invalid of [{...observed,status:"failed"},{...observed,tool:{id:"workspace.list",version:"1.0.0"}},
+      {...observed,source_event:{...observed.source_event,workspace_read:{...workspace_read,path:"../private"}}}]) {
+      expect(()=>parseCreationTurn({...raw,observations:[invalid]})).toThrow();
+    }
+  });
   it("preserves bounded journal provenance outside the original tool output",()=>{
     const raw=turn(),source_event={event_id:"observed-result",sequence:41,timestamp:"2026-09-07T00:00:00Z",action_sequence:37};
     const observation={...raw.observations[0]!,source_event};

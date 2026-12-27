@@ -58,6 +58,7 @@ export {
 export {
   providerFailureCodeSchema,
   providerFailurePhaseSchema,
+  providerRateLimitDiagnosticV1Schema,
   providerLocalConfigurationIssueSchema,
   providerFailureSchema,
   providerFailureDiagnostic,
@@ -67,6 +68,7 @@ export {
   type ProviderFailure,
   type ProviderFailureCode,
   type ProviderFailurePhase,
+  type ProviderRateLimitDiagnosticV1,
 } from "./failure.js";
 export {
   providerProfileIdSchema,

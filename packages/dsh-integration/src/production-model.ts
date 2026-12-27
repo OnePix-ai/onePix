@@ -1,4 +1,16 @@
-import { LlmAdapter, ToolCallId, type GenerateOptions, type StreamChunk } from "@deepseek-ai/dsh-llm";
+import { LlmAdapter, resolveRetryPolicy, ToolCallId, type GenerateOptions, type StreamChunk } from "@deepseek-ai/dsh-llm";
+
+// The onepix route and its journal owner share one resolved policy. Do not
+// install a failed-step loop here: complete() has already settled the request.
+const retryPolicy = resolveRetryPolicy({
+  mode: "normal", backoff: {initialDelayMs: 15_000, maxDelayMs: 120_000},
+}, "onepix.retryPolicy");
+export const productionRateLimitPolicy = Object.freeze({
+  maxRetries: retryPolicy.mode === "normal" && retryPolicy.retryableCodes.includes("RATE_LIMIT") ? retryPolicy.maxRetries : 0,
+  initialDelayMs: retryPolicy.initialDelayMs,
+  maxDelayMs: retryPolicy.maxDelayMs,
+  jitterRatio: retryPolicy.jitterRatio,
+});
 
 export interface ModelToolCall {
   id: string;
@@ -75,6 +87,10 @@ export class ProductionModel extends LlmAdapter {
   text: string | undefined;
   failure: unknown;
   constructor(private readonly input: ProductionConversation) { super(); }
+
+  override providerRetryPolicy(provider: string) {
+    return provider === "onepix" ? retryPolicy : undefined;
+  }
 
   override async *stream(options: GenerateOptions): AsyncGenerator<StreamChunk> {
     try {
