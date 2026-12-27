@@ -2,6 +2,7 @@ import {createHash} from "node:crypto";
 import {canonicalCreationValue} from "@onepix/application";
 import type {CreationJournalEventV2} from "@onepix/agent-contracts";
 type Event=CreationJournalEventV2;
+export type MatchedCommand={decisionId:string;sequence:number;requestId:string;tool:string;input:unknown};
 const object=(value:unknown):Record<string,unknown>|undefined=>value!==null&&typeof value==="object"&&!Array.isArray(value)?value as Record<string,unknown>:undefined;
 const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 function productiveKey(tool:string,input:unknown,output:Record<string,unknown>|undefined):string|undefined{
@@ -23,7 +24,7 @@ const sameLane=(a:Event,b:Event)=>a.task_session_id===b.task_session_id&&a.stage
 export class CreationSuccessRepetition {
  #epoch="";#repeats=0;#sequence=-1;
  readonly #seen=new Set<string>();readonly #effects=new Set<string>();readonly #decisions=new Map<string,Event>();readonly #actions=new Map<string,{event:Event;decision:Event}>();
- accept(event:Event){
+ accept(event:Event):MatchedCommand|undefined{
   const epoch=hash([event.stage,event.document_revision]),p=event.payload;
   if(epoch!==this.#epoch||p.type==="user.message"||p.type==="control.notice"&&p.restart_recovery===true){this.#epoch=epoch;this.#repeats=0;this.#sequence=-1;this.#seen.clear();this.#effects.clear();this.#decisions.clear();this.#actions.clear();}
   if(p.type==="model.decision"&&p.decision.type==="command")this.#decisions.set(event.event_id,event);
@@ -35,9 +36,12 @@ export class CreationSuccessRepetition {
   if(p.type!=="action.observation"&&p.type!=="action.reconciliation")return;
   const original=this.#actions.get(p.action_event_id);
   if(!original||original.event.payload.type!=="action.intent"||original.decision.payload.type!=="model.decision"||original.decision.payload.decision.type!=="command"||!sameLane(original.event,event)||original.event.payload.operation_id!==p.operation_id)return;
-  if(p.status==="succeeded"||p.status==="failed"){this.#actions.delete(original.event.event_id);this.#decisions.delete(original.decision.event_id);}
-  if(p.status!=="succeeded")return;
+  if(p.status!=="succeeded"&&p.status!=="failed")return;
+  this.#actions.delete(original.event.event_id);this.#decisions.delete(original.decision.event_id);
   const command=original.decision.payload.decision;if(command.input===undefined)return;
+  // Share the journal linkage check with recovery; an operation ID alone does not prove authorship.
+  const match={decisionId:original.decision.event_id,sequence:original.decision.sequence,requestId:original.decision.payload.request_event_id,tool:command.tool.id,input:command.input};
+  if(p.status==="failed")return match;
   const value=object(p.output);let result:unknown=p.output;
   // New receipts or freshly allocated copied-resource IDs for the same version are not new work.
   if(command.tool.id==="assets.adopt"&&value?.version&&Array.isArray(value.entries))result={version:value.version,target_scope:value.target_scope??null,target_work:value.target_work??null,entries:value.entries.map(raw=>{const entry=object(raw);return {entry_id:entry?.entry_id??null,source_digest:entry?.source_digest??null,transform:entry?.transform??null};})};
@@ -47,6 +51,7 @@ export class CreationSuccessRepetition {
   // A new owned asset/media/result is real progress; another query or schema response is not.
   const effect=productiveKey(command.tool.id,command.input,value);
   if(effect&&!this.#effects.has(effect)){this.#effects.add(effect);this.#repeats=0;this.#sequence=-1;if(this.#effects.size>128)this.#effects.delete(this.#effects.values().next().value!);}
+  return match;
  }
  snapshot(stage:string,revision:number,allowance:number){
   const blocked=this.#epoch===hash([stage,revision])&&this.#repeats>=Math.max(1,allowance);

@@ -3,6 +3,80 @@ import type {CreationJournalEventV2} from "@onepix/agent-contracts";
 import {CreationRecoveryTracker} from "../src/creation-recovery.js";
 function fixture(){let sequence=0;const tracker=new CreationRecoveryTracker();const accept=(payload:unknown,revision=0,stage="brief")=>{const event={event_id:`event_${sequence}`,sequence:sequence++,stage,document_revision:revision,payload} as CreationJournalEventV2;tracker.accept(event);return event;};return{tracker,accept};}
 const command=(id:string,tool="workspace.write")=>({type:"model.decision",decision:{type:"command",tool:{id:tool}},request_event_id:`request_${id}`});
+function repairFixture(){
+ const f=fixture();
+ function call(id:string,input:unknown,result:unknown,status="succeeded",stale=false){
+  const request=f.accept({type:"model.request"});
+  const decision=f.accept({type:"model.decision",request_event_id:stale?"stale":request.event_id,decision:{type:"command",tool:{id,version:"1.0.0"},input}});
+  const action=f.accept({type:"action.intent",decision_event_id:decision.event_id,operation_id:request.event_id});
+  const output=typeof result==="function"?result(decision):result;
+  f.accept({type:"action.observation",action_event_id:action.event_id,operation_id:request.event_id,status,output});
+  return decision;
+ }
+ const reject=(reason="creation_execution_input_invalid",mismatch=false,input:unknown={kind:"series-production"})=>call("pipeline.execute",input,(d:CreationJournalEventV2)=>({
+  reason,validation:{schema_version:1,issues:[{code:"custom",path:["input"]}]},
+  failed_command_proposal:{history_tool:"creation.history.read",decision_event_id:mismatch?"wrong":d.event_id,event_sequence:d.sequence}
+ }),"failed");
+ const list=(path:string,stale=false)=>call("workspace.list",{root_id:"project",path,cursor:null},(d:CreationJournalEventV2)=>({items:[{relative_path:path+"/script",node_id:d.event_id}]}),"succeeded",stale);
+ const describe=(id:string,kind?:string)=>call("creation.tools.describe",{tool:{id},...(kind?{pipeline_kind:kind}:{})},{descriptor:{tool:{id},input_schema:{type:"object"}}});
+ return {...f,call,reject,list,describe,snapshot:(limit=5)=>f.tracker.snapshot("brief",0,limit)};
+}
+it("allows distinct evidence for a rejected series proposal without clearing it or charging failed retries",()=>{
+ const f=repairFixture(),d=f.reject();
+ f.describe("creation.history.read");
+ f.call("creation.history.read",{event_sequence:d.sequence,offset:0},{event:{sequence:d.sequence,event_id:d.event_id,type:"model.decision",text:"rejected proposal",offset:0}});
+ f.describe("pipeline.execute","series-production");
+ f.list("project");f.accept({type:"continuation.start"});f.accept({type:"context.compaction.completed"});f.list("project/series");
+ expect(f.snapshot()).toMatchObject({attempts:0,blocked:false,failure_sequence:d.sequence+2});
+ expect(f.snapshot(0)).toMatchObject({blocked:true,reason:"recovery_exhausted"});
+ f.call("pipeline.execute",{kind:"series-production",input:{}},{accepted:true});
+ expect(f.snapshot()).toMatchObject({failure_sequence:-1,blocked:false});
+});
+it("keeps the rejected proposal and earlier read limits when a failed schema lookup is corrected",()=>{
+ const f=repairFixture(),d=f.reject();f.list("project");
+ f.call("creation.tools.describe",{tool:{id:"pipeline.execute"}},{reason:"pipeline_kind_required"},"failed");
+ f.describe("pipeline.execute","series-production");
+ expect(f.snapshot(2)).toMatchObject({attempts:1,blocked:false,failure_sequence:d.sequence+2});
+ f.list("project");
+ expect(f.snapshot(2)).toMatchObject({attempts:2,blocked:true});
+});
+it("allows deferred read schemas but not writes, mismatched workflows or empty results",()=>{
+ const f=repairFixture();f.reject();
+ for(const tool of ["workspace.list","workspace.read","workspace.search"])f.describe(tool);
+ f.call("workspace.search",{root_id:"project",path:"scripts",query:"script"},{matches:[{relative_path:"script"}]});
+ expect(f.snapshot(1)).toMatchObject({attempts:0,blocked:false});
+ f.describe("workspace.write");f.describe("pipeline.execute","standard");
+ f.call("workspace.read",{root_id:"project",path:"scripts/a",offset:0},{text:"",offset:0});
+ expect(f.snapshot(3)).toMatchObject({attempts:3,blocked:true});
+});
+it("allows one workflow schema when kind was omitted and stops on a denied diagnostic",()=>{
+ const f=repairFixture();f.reject("creation_execution_input_invalid",false,{});
+ f.describe("pipeline.execute","series-production");
+ expect(f.snapshot(1)).toMatchObject({attempts:0,blocked:false});
+ f.describe("pipeline.execute","standard");
+ expect(f.snapshot(2)).toMatchObject({attempts:1,blocked:false});
+ f.call("workspace.read",{root_id:"project",path:"production"},{status:"denied"},"failed");
+ expect(f.snapshot()).toMatchObject({blocked:true,reason:"recovery_not_allowed"});
+});
+it("does not refund rejected submissions, empty reads, duplicate locations, unrelated or unlinked diagnostic calls",()=>{
+ const f=repairFixture(),d=f.reject();
+ f.list("a");f.reject();f.list("a");f.list("b",true);
+ f.call("workspace.list",{root_id:"project",path:"c"},{items:[]});
+ f.call("creation.history.read",{event_sequence:d.sequence,offset:0},{event:{sequence:d.sequence,event_id:d.event_id,text:"other",offset:0}});
+ f.call("workspace.read",{root_id:"project",path:"a/file"},{text:"script",offset:0,byte_length:6});
+ expect(f.snapshot()).toMatchObject({blocked:true,attempts:5,reason:"recovery_exhausted"});
+});
+it.each([["creation_execution_input_invalid",true],["provider_failed",false],["PERMISSION_DENIED",false]] as const)("requires a verified preflight rejection before discounting reads (%s)",(reason,mismatch)=>{
+ const f=repairFixture();f.reject(reason,mismatch);f.list("a");
+ expect(f.snapshot(1)).toMatchObject({attempts:1,blocked:true,reason:reason==="PERMISSION_DENIED"?"recovery_not_allowed":"recovery_exhausted"});
+});
+it("bounds even unique diagnostic reads across repeated invalid submissions and continuation boundaries",()=>{
+ const f=repairFixture();f.reject();
+ for(let i=0;i<16;i++){if(i===8){f.accept({type:"continuation.start"});f.reject();}f.list(String(i));}
+ expect(f.snapshot(2)).toMatchObject({attempts:1,blocked:false});
+ f.list("excess");
+ expect(f.snapshot(2)).toMatchObject({attempts:2,blocked:true,reason:"recovery_exhausted"});
+});
 function successfulCall(f:ReturnType<typeof fixture>,operation:string,tool:string,input:unknown,output:unknown,revision=0){
  const decision=f.accept({type:"model.decision",decision:{type:"command",tool:{id:tool,version:"1.0.0"},input}},revision);
  const action=f.accept({type:"action.intent",decision_event_id:decision.event_id,operation_id:operation},revision);

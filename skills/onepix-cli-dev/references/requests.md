@@ -454,6 +454,10 @@ For videos, `artifacts` and `export` include `media_info` from the verified arti
 
 ### Recover an Agent operation
 
+When `inspect` shows `creation_no_progress` with code `recovery_exhausted`, look in `value.trace.events` for the last failed action in that turn. The pause alone does not establish a model or context error. Check the original operation status before deciding whether any generation started.
+
+For a confirmed `pipeline.execute` input rejection, use the current workflow schema and the approved sources to correct the request in the same session. A `series-production` proposal needs both `kind` and a complete `input` object. Reuse saved references. Distinct successful diagnostic reads have a bounded allowance and still consume the task's model, tool and time budgets. If the outcome is unknown, reconcile it before submitting anything else.
+
 Save the session and operation IDs before sending `new-intent` or `continue`. After `HOST_DRAIN_INCOMPLETE` or `OBSERVATION_INTERRUPTED`, query `status` with the returned `lookup`. For an earlier instruction, query `status` with the saved pair, for example
 
 ```json

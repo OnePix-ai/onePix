@@ -39,12 +39,21 @@ function modelFailure(payload: Extract<CreationJournalEventV2["payload"], { type
     ...(code === "OUTPUT_INVALID" && diagnostic ? outputFailures[diagnostic]! : Object.hasOwn(modelFailures, code!) ? modelFailures[code!]! : { code: "WORKFLOW_FAILED", reason: "model_request_failed", retryable: false }) };
 }
 
+const capabilityUnavailable = /^Creation capability unavailable: ([a-z0-9_]{1,64})$/u;
+
+function capabilityNotice(text: string) {
+  const code = capabilityUnavailable.exec(text)?.[1];
+  if (!code) return undefined;
+  const paused = code === "recovery_exhausted" || code === "repeated_success_no_progress";
+  return { type: "system.notice", notice: paused ? "creation_no_progress" : "process_unavailable", code } as const;
+}
+
 export function isCreationConversationEvent(event: CreationJournalEventV2): boolean {
   const p=event.payload;
   if ((p.type==="model.request" || p.type==="model.decision") && p.host_decision) return false;
   return p.type === "user.message" || p.type === "assistant.response" || p.type === "phase.feedback.response" || p.type === "planning.observation" ||
     p.type === "recovery.chat.message" || p.type === "recovery.chat.reply" ||
-    p.type === "control.notice" && /^Creation capability unavailable: [a-z0-9_]{1,64}$/u.test(p.text) ||
+    p.type === "control.notice" && capabilityUnavailable.test(p.text) ||
     ["phase.feedback.request","phase.feedback.failure","phase.feedback.unknown","continuation.start","continuation.resume","continuation.yield","continuation.finish","continuation.cancel","model.request","model.failure","model.unknown","model.retry","action.intent","action.observation","action.reconciliation","application.receipt"].includes(p.type) ||
     p.type === "model.decision" || p.type === "collaboration.progress" || p.type.startsWith("context.compaction.");
 }
@@ -89,7 +98,7 @@ export function projectCreationConversationEvent(raw: CreationJournalEventV2, re
     : payload.type === "planning.observation" ? {type:"system.notice",notice:"planning_failed"}
     : payload.type === "assistant.response" || payload.type === "phase.feedback.response" ? { type: "assistant.reply", decision: originalPlanningReadiness(event, originalDecision) ? "plan" : "continue", message: payload.text, rolling_summary: payload.text, rolling_summary_revision: event.sequence + 1, previews:payload.verified_previews }
     : payload.type === "recovery.chat.reply" ? { type: "assistant.reply", decision: "continue", message: payload.text, rolling_summary: payload.text, rolling_summary_revision: event.sequence + 1 }
-    : payload.type === "control.notice" && /^Creation capability unavailable: [a-z0-9_]{1,64}$/u.test(payload.text) ? { type: "system.notice", notice: payload.text==="Creation capability unavailable: repeated_success_no_progress"?"creation_no_progress":"process_unavailable", code: payload.text.slice("Creation capability unavailable: ".length) }
+    : payload.type === "control.notice" ? capabilityNotice(payload.text)
     : payload.type === "model.failure" && modelFailurePattern.test(payload.message) ? modelFailure(payload)
     : card?.kind === "process" ? {type:"creation.stage",label:card.label,status:card.status,review:card.review !== undefined,
       ...(card.summary && {summary:card.summary}), ...(card.collaboration && {collaboration:card.collaboration})}

@@ -31,9 +31,9 @@ it("projects a planning observation as a compact notice that blocks stale readin
  const row=projectCreationConversationEvent(event(2,{type:"planning.observation",operation_id:"plan:1",agent_session_id:`agt_${"a".repeat(32)}`,user_message_event_id:"original:0",code:"invalid_model_output",retryable:true,diagnostic:{schema_version:1,stage:"plan_validation",reason:"model_output_schema_mismatch",planning_feedback:{schema_version:1,boundary:"validation",kind:"guard",guard:"candidate_pipeline_mismatch"}}}));
  expect(row?.payload).toEqual({type:"system.notice",notice:"planning_failed"});
 });
-it("reports a successful-operation loop as a paused task rather than a context or model failure",()=>{
- const row=projectCreationConversationEvent(event(0,{type:"control.notice",text:"Creation capability unavailable: repeated_success_no_progress"}));
- expect(row?.payload).toEqual({type:"system.notice",notice:"creation_no_progress",code:"repeated_success_no_progress"});
+it.each(["repeated_success_no_progress", "recovery_exhausted"])("reports %s as a pause and preserves the specific reason",code=>{
+ const row=projectCreationConversationEvent(event(0,{type:"control.notice",text:`Creation capability unavailable: ${code}`}));
+ expect(row?.payload).toEqual({type:"system.notice",notice:"creation_no_progress",code});
 });
 it("retains exact tool result summaries on a later conversation page without exposing parameters or output bodies",async()=>{
  const f=await setup(),rows=[event(0,{type:"user.message",text:"Search assets"}),event(1,{type:"continuation.start",continuation_id:"run",model_call_limit:3,tool_call_limit:3}),event(2,{type:"model.request",continuation_id:"run",resource_catalog:{schema_version:1,scope:{kind:"global"},system_inventory_digest:"a".repeat(64),after_revision:0,through_revision:0,catalog_revision:0,items:[]},applied_resources:[]}),event(3,{type:"model.decision",continuation_id:"run",request_event_id:"original:2",decision:{schema_version:2,type:"command",tool:{id:"assets.query",version:"1.0.0"},input:{query:"PRIVATE_INPUT"},assistant_message:"Search"}}),event(4,{type:"action.intent",continuation_id:"run",decision_event_id:"original:3",operation_id:"op"}),event(5,{type:"action.observation",continuation_id:"run",action_event_id:"original:4",operation_id:"op",status:"succeeded",output:{items:[{body:"PRIVATE_BODY"},{body:"PRIVATE_BODY"}]}})];

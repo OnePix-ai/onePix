@@ -3,8 +3,10 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, it, vi } from "vitest";
 import { runAgentCli } from "@onepix/agent-execution";
+import { creationJournalEventSchema } from "@onepix/agent-contracts";
 import type { TaskSessionGetRequestV1 } from "@onepix/contracts";
 import { createStandaloneCreationHost } from "../src/standalone.js";
+import { projectCreationConversationEvent } from "../src/internal/utility/task-session/creation-conversation.js";
 
 const { settle, get, getForTask, initialize, close, listCloud, recover, originalAdmission, list, update } = vi.hoisted(() => ({
   list: vi.fn(), update: vi.fn(),
@@ -80,6 +82,14 @@ it("inspects the requested page once and projects the retained planning status",
     const paused = await host.execute({command:"inspect",input:{schema_version:1,task_session_id:task}});
     expect(paused.value).toMatchObject({conversation:[{sequence:0},{payload:blocked}],
       trace:{events:[{type:"assistant.failure",code:"CONFIG_INVALID",retryable:false}]}});
+    const exhausted = projectCreationConversationEvent(creationJournalEventSchema.parse({
+      schema_version:2, task_session_id:task, event_id:"original:1", sequence:1, timestamp:user.timestamp,
+      document_revision:12, stage:"brief", payload:{type:"control.notice",text:"Creation capability unavailable: recovery_exhausted"},
+    }));
+    get.mockResolvedValueOnce({task_session_id:task,phase:"conversing",agent_attempt_ids:[],runs:[],conversation:[user,exhausted]});
+    const recovery = await host.execute({command:"inspect",input:{schema_version:1,task_session_id:task}});
+    const notice = {type:"system.notice",notice:"creation_no_progress",code:"recovery_exhausted"};
+    expect(recovery.value).toMatchObject({conversation:[{sequence:0},{payload:notice}],trace:{events:[notice]}});
     for(const count of [3,4]){
       get.mockResolvedValueOnce({task_session_id:task,phase:"running", agent_attempt_ids:[],runs:[],conversation:[user,...rows.slice(0,count)]});
       const snapshot = await host.execute({command:"inspect", input:{schema_version:1,task_session_id:task}});

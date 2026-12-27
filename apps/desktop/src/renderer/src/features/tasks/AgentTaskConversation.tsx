@@ -778,7 +778,10 @@ export function AgentTaskConversation({
                     {turn.failure === undefined ? null : <TurnFailure failure={turn.failure} />}
                     {otherNotices.map((notice, noticeIndex) => (
                       <p key={`${notice.notice}:${String(noticeIndex)}`} role="alert">
-                        {t(`taskSession.notice.${notice.notice}`)}
+                        {notice.code === "recovery_exhausted" &&
+                          (notice.notice === "creation_no_progress" || notice.notice === "process_unavailable")
+                          ? t("taskSession.notice.recoveryExhausted")
+                          : t(`taskSession.notice.${notice.notice}`)}
                         {notice.code === undefined ? null : <> (<code>{notice.code}</code>)</>}
                       </p>
                     ))}
