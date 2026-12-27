@@ -69,6 +69,7 @@ export const PROVIDER_CORE_PROVIDER_SOURCE_ALLOWLIST = Object.freeze([
   "packages/provider-adapters/src/llm/provider-codecs/contracts.ts",
   "packages/provider-adapters/src/llm/provider-codecs/index.ts",
   "packages/provider-adapters/src/llm/provider-codecs/openai-chat.ts",
+  "packages/provider-adapters/src/llm/rate-limit.ts",
   "packages/provider-adapters/src/llm/registration.ts",
   "packages/provider-adapters/src/llm/request.ts",
   "packages/provider-adapters/src/llm/response.ts",
