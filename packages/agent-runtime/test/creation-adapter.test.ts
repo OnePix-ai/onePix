@@ -499,6 +499,153 @@ it("carries host execution input identities separately from authority and conver
 function payload(prompt: string) {
   return JSON.parse(prompt.split("[USER]\n")[1]!.split("\n\n[OUTPUT_JSON_SCHEMA]")[0]!);
 }
+function scriptRead(sequence:number, text:string, offset=0) {
+  const byte_length = new TextEncoder().encode(text).byteLength;
+  return {
+    operation_id: `read-${sequence}`, tool: {id:"workspace.read", version:"1.0.0"}, status:"succeeded" as const,
+    output:{schema_version:1, text, offset, byte_length, total_bytes:offset+byte_length, sha256:"b".repeat(64)},
+    source_event:{sequence, action_sequence:sequence-1, event_id:`receipt-${sequence}`, timestamp:"2026-09-07T00:00:00Z"},
+  };
+}
+function scriptTurn(){
+  const base=turn();
+  const text="制作第01集，保留台词和角色外观。";
+  return parseCreationTurn({...base, current_stage:"storyboard",
+    document:{schema_version:2,work_kind:"series",id:base.document.id,revision:3,
+      brief:{title:"连续剧",objective:"生成连续剧",language:"zh-CN"},artifacts:[],resource_bindings:[],series:{}},
+    tools:["workspace.read","creation.history.read"].map(id=>({...base.tools[0]!,tool:{id,version:"1.0.0"}})),
+    current_user_request:{event_id:"request",sequence:50,text},messages:[{role:"user",text,previews:[]}],
+    execution_policy:{schema_version:1,mode:"plan_review",approved_plan_revision:3},
+    review_state:{confirmations:[{id:"approved",stage:"script",document_revision:3,artifacts:[],confirmed_at:"2026-09-07T00:00:00Z"}]},
+  });
+}
+it("sends focused UTF-8 script excerpts with original receipts instead of replaying every episode",async()=>{
+  const base=scriptTurn(), block="她冲出雨幕。🎥\r\n".repeat(1100);
+  const active=scriptRead(60,`# 第01集\n${block}\n## shot_17\n她说：“这次我来。”\n${block}\n尾声`,91);
+  const old=Array.from({length:8},(_,i)=>scriptRead(i+2,`# 第${i+2}集\n旧剧本${i}\n${block}${block}`));
+  const failed={...scriptRead(62,""),status:"failed",output:{reason:"workspace_not_authorized"}};
+  const current=parseCreationTurn({...base,feedback_focus:{frames:[70],shot_ids:["shot_17"],kind:"visual"},
+    observations:[...old,active,failed]});
+  const before=JSON.stringify(current), port=new CountingPort(), model=adapter(port);
+  const measured=model.measureContext(current,[]);
+  await model.decide(current,options());
+  const prompt=port.calls[0]!.prompt, sent=payload(prompt), rows=sent.evidence.observations;
+  expect(measured.input_bytes).toEqual(new TextEncoder().encode(prompt).byteLength);
+  expect(measured.input_bytes).toBeLessThan(new TextEncoder().encode(before).byteLength/3);
+  expect(sent.current_user_request).toEqual(current.current_user_request);
+  expect(sent.trusted_state.execution_policy).toEqual(base.execution_policy);
+  expect(sent.trusted_state.review_state).toEqual(base.review_state);
+  expect(rows.map((row:{operation_id:string})=>row.operation_id)).toEqual(current.observations.map(row=>row.operation_id));
+  expect(rows[0]).toMatchObject({source_event:old[0]!.source_event,request_relation:"before_current_request"});
+  expect(rows[0].output).not.toHaveProperty("text");
+  expect(rows.at(-1)).toEqual({...failed,request_relation:"after_current_request"});
+  const result=rows.at(-2);
+  expect(result).toMatchObject({source_event:active.source_event,request_relation:"after_current_request",
+    output:{sha256:active.output.sha256,offset:91,byte_length:active.output.byte_length,text_omitted:true}});
+  expect(result.output).not.toHaveProperty("text");
+  expect(JSON.stringify(result.output.excerpts)).toContain("这次我来");
+  const original=new TextEncoder().encode(active.output.text);
+  for(const excerpt of result.output.excerpts) {
+    const at=excerpt.offset-active.output.offset;
+    expect(new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(original.slice(at,at+excerpt.byte_length))).toBe(excerpt.text);
+  }
+  expect(prompt).toContain("text_omitted");
+  expect(JSON.stringify(current)).toBe(before);
+});
+it("keeps a requested small range exact and does not hide data without a recovery path",async()=>{
+  const base=scriptTurn(), port=new CountingPort([reply,reply]), model=adapter(port);
+  const large=scriptRead(52,"源".repeat(16000)), page=scriptRead(60,"精确的台词。".repeat(100),32000);
+  await model.decide({...base,observations:[large,page]},options());
+  expect(payload(port.calls[0]!.prompt).evidence.observations.at(-1).output).toEqual(page.output);
+  await model.decide({...base,observations:[large],tools:[]},options());
+  expect(payload(port.calls[1]!.prompt).evidence.observations[0].output).toEqual(large.output);
+});
+it.each(["五集版，从第一集开始。","合集5集版，从第01集开始。","Episode 1"])("selects the requested episode, next shot and stage ahead of unrelated recent material (%s)",async text=>{
+  const base=scriptTurn(), port=new CountingPort([reply,reply]), model=adapter(port);
+  const read=(n:number, body:string)=>{
+    const row=scriptRead(52+n,body);
+    return {...row,source_event:{...row.source_event,workspace_read:{root_id:"root_project",path:`写作/第0${n}集.md`}}};
+  };
+  const fill="场景与台词。".repeat(1100);
+  const one=read(1,`开场${fill}\n## shot_17\n点亮灯塔。\n${fill}片尾`);
+  const two=read(5,`开场${fill}\n## shot_17\n其他集的灯塔。\n${fill}片尾`);
+  const current=parseCreationTurn({...base,current_user_request:{...base.current_user_request!,text},observations:[one,two,{operation_id:"check",tool,status:"succeeded",output:{done:true}}],
+    production_continuation:{document_revision:3,reuse:[],pending:[],next:{shot_id:"shot_17",start_frame:0,duration_frames:50,source_in_frame:0}}});
+  for(const stage of ["script","final"] as const) await model.decide({...current,current_stage:stage},options());
+  for(const {prompt} of port.calls) {
+    expect(prompt).toContain("点亮灯塔");
+    expect(prompt.includes("其他集的灯塔")).toBe(false);
+    const rows=payload(prompt).evidence.observations;
+    expect(rows[1]).toMatchObject({source_event:two.source_event,output:{sha256:two.output.sha256,text_omitted:true}});
+    expect(rows.at(-1).output).toEqual({done:true});
+  }
+  expect(port.calls[0]!.prompt.length).toBeGreaterThan(port.calls[1]!.prompt.length);
+});
+it("keeps a requested exact workspace page after a large read and can resume at every excerpt boundary",async()=>{
+  const base=scriptTurn(), port=new CountingPort([reply,reply]), model=adapter(port);
+  const workspace_read={root_id:"root_project",path:"写作/第01集.md"}, text="\uFEFF剧本🙂换行。\r\n".repeat(3100);
+  const full=scriptRead(52,text), source={...full,source_event:{...full.source_event,workspace_read}};
+  const current={...base,tools:base.tools.slice(0,1),observations:[source]};
+  await model.decide(current,options());
+  const prompt=port.calls[0]!.prompt;
+  expect(prompt).toContain("8192");
+  const {excerpts}=payload(prompt).evidence.observations[0].output;
+  expect(excerpts[0].text.startsWith("\uFEFF剧本")).toBe(true);
+  const data=new TextEncoder().encode(text), offset=excerpts[0].offset+excerpts[0].byte_length;
+  const middle=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(data.subarray(offset,excerpts[1].offset));
+  expect(excerpts[0].text+middle+excerpts[1].text).toBe(text);
+  const next=scriptRead(54,[...middle].slice(0,1800).join(""),offset);
+  next.output.total_bytes=data.length;
+  await model.decide({...current,observations:[source,{...next,source_event:{...next.source_event,workspace_read}}]},options());
+  expect(payload(port.calls[1]!.prompt).evidence.observations[1].output).toEqual(next.output);
+});
+it("retains selected file identities and an exact small read without repeating other episode bodies or duplicate messages",async()=>{
+  const file=(letter:string, display_name:string,content:string)=>{
+    const digest=letter.repeat(64), byte_count=new TextEncoder().encode(content).byteLength;
+    return creationFileContextSchema.parse({schema_version:1,
+      reference:{schema_version:1,id:`agent_file_${letter.repeat(32)}`,kind:"text",digest,display_name,scope:{kind:"global"}},
+      materialization_digest:"f".repeat(64),media_type:"text/plain",byte_count,
+      resource:{schema_version:1,task_id:"task_original_files",id:`res_${letter.repeat(26)}`,digest},
+      text:{content,truncated:false,content_bytes:byte_count,total_bytes:byte_count}});
+  };
+  const one=file("a","第01集.md","灯塔照亮海峡。".repeat(270)), two=file("b","第02集.md","另一集的参考稿。".repeat(600));
+  const base=scriptTurn(), text="禁止修改已经锁定的配音和角色。".repeat(160), message={role:"user",text,previews:[]};
+  const read={operation_id:"selected",tool:{id:"creation.files.read",version:"1.0.0"},status:"succeeded",
+    output:{schema_version:1,reference_id:one.reference.id,resource:one.resource,offset:0,next_offset:one.byte_count,total_bytes:one.byte_count,complete:true,content:one.text!.content}};
+  const earlier={...read,operation_id:"earlier",output:{...read.output,reference_id:two.reference.id,resource:two.resource,
+    content:two.text!.content,next_offset:two.byte_count,total_bytes:two.byte_count}};
+  const turn=parseCreationTurn({...base,file_references:[one,two],messages:[message,message,...base.messages],observations:[earlier,read],
+    tools:[...base.tools,{...base.tools[0]!,tool:read.tool}]});
+  const port=new CountingPort();await adapter(port).decide(turn,options());
+  const prompt=port.calls[0]!.prompt, sent=payload(prompt);
+  expect(sent.evidence.file_references.map((row:typeof one)=>row.reference)).toEqual([one.reference,two.reference]);
+  expect(prompt.split(one.text!.content)).toHaveLength(2);
+  expect(sent.evidence.observations[1].output).toEqual(read.output);
+  expect(sent.evidence.observations[0].output).toMatchObject({reference_id:two.reference.id,text_omitted:true,offset:0,next_offset:two.byte_count});
+  expect(prompt.includes("另一集的参考稿")).toBe(false);
+  expect(sent.evidence.file_references[1].text).toMatchObject({content_bytes:0,truncated:true,total_bytes:two.byte_count});
+  expect(sent.conversation).toHaveLength(3);
+  expect(prompt.split(text)).toHaveLength(2);
+  expect(sent.current_user_request).toEqual(base.current_user_request);
+});
+it("anchors every identical long user instruction without merging assistant roles or using old images",async()=>{
+  const base=scriptTurn(), text="不允许修改角色的服装。".repeat(100);
+  const user={role:"user",text,previews:[]};
+  const current=parseCreationTurn({...base,current_user_request:{...base.current_user_request!,text},
+    messages:[user,{...user,role:"assistant"},user]});
+  const port=new CountingPort();await adapter(port).decide(current,options());
+  const expected={role:"user",text_ref:"current_user_request.text",previews:[]};
+  expect(payload(port.calls[0]!.prompt).conversation).toEqual([expected,{...user,role:"assistant"},expected]);
+});
+it("finds a complete shot identifier before choosing an excerpt even when a longer shot ID appears first",async()=>{
+  const base=scriptTurn(), fill="街景。".repeat(2600);
+  const read=scriptRead(54,`开场\n${fill}\nshot_170\n非目标镜头。\n${fill}\nshot_17\n目标灯光。\n${fill}\n片尾`);
+  const current=parseCreationTurn({...base,observations:[read],feedback_focus:{frames:[70],shot_ids:["shot_17"],kind:"visual"}});
+  const port=new CountingPort();await adapter(port).decide(current,options());
+  const prompt=port.calls[0]!.prompt;
+  expect(prompt.includes("目标灯光")).toBe(true);
+  expect(prompt.includes("非目标镜头")).toBe(false);
+});
 function screenshotTurn() {
   const screenshot = (letter: string) => ({
     reference: { schema_version: 1 as const, id: `agent_file_${letter.repeat(32)}`, digest: letter.repeat(64), display_name: `${letter}.png`, kind: "image" as const, scope: { kind: "global" as const } },
@@ -1041,7 +1188,7 @@ describe("creation decisions through the actual model port", () => {
     expect(port.calls).toHaveLength(1);
   });
   it("fails explicitly on bridge context overflow and invalid resource context before provider work", async () => {
-    const current = turn(); current.messages = Array.from({ length: 36 }, () => ({ role: "user", text: "x".repeat(32768), previews: [] }));
+    const current = turn(); current.messages = Array.from({ length: 36 }, (_,i) => ({ role: "user", text: String(i).padEnd(32768,"x"), previews: [] }));
     const port = new CountingPort();
     await expect(adapter(port).decide(current, options())).rejects.toMatchObject({ diagnostic: { reason: "prompt_too_large" } });
     await expect(adapter(port).decide(turn(), { ...options(), applied_resources: [sourcePage("字".repeat(10923))] })).rejects.toThrow();
@@ -1282,9 +1429,11 @@ it("measures the actual bridge context before charging a provider call", async (
   const port = new CountingPort(); const decision = adapter(port);
   expect(decision.fitsContext(turn(), [])).toBe(true);
   const large = turn();
-  large.messages = Array.from({ length: 20 }, () => ({ role: "user", text: "界".repeat(10000), previews: [] }));
+  large.messages = Array.from({ length: 20 }, (_,i) => ({ role: "user", text: i+"界".repeat(10000), previews: [] }));
   expect(decision.fitsContext(large, [])).toBe(true);
   large.messages = [...large.messages, ...large.messages];
+  expect(decision.fitsContext(large, [])).toBe(true);
+  large.messages = large.messages.map((message,i)=>({...message,text:message.text+i}));
   expect(decision.fitsContext(large, [])).toBe(false);
   expect(port.calls).toHaveLength(0);
 });

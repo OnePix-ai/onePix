@@ -153,6 +153,7 @@ export function projectTaskConversation(
     if (payload.type === "assistant.failure") {
       target.failure = {
         code: payload.code,
+        ...(payload.rate_limit && {rate_limit:payload.rate_limit}),
         ...(payload.reason === undefined ? {} : { reason: payload.reason }),
         retryable: payload.retryable,
         stage: payload.stage,
@@ -173,6 +174,7 @@ export function projectTaskConversation(
           followsModelFailure(target.items, event)) continue;
       target.notices.push({
         ...(payload.code === undefined ? {} : { code: payload.code }),
+        ...(payload.rate_limit && {rate_limit:payload.rate_limit}),
         notice: payload.notice,
       });
     }

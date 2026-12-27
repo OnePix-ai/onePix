@@ -4,6 +4,17 @@ import {cleanup,render,screen} from "@testing-library/react";
 import {CreationStageCard} from "../../src/renderer/src/features/tasks/CreationStageCard.js";
 import {LocaleProvider} from "../../src/renderer/src/localization/LocaleProvider.js";
 afterEach(cleanup);
+it("identifies an automatic planning model rate limit wait without claiming that it finished",async()=>{
+ render(<CreationStageCard stage="brief" revision={1} liveStep payload={{
+  type:"creation.stage",label:"Model request retried",status:"running",review:false,rate_limit:{
+   schema_version:1,http_status:429,reason:"requests",attempt:1,outcome:"retrying",model_id:"text-1",delay_ms:1500,
+  },
+ }}/>);
+ expect(await screen.findByText(/Planning model rate limit/)).toBeDefined();
+ const summary=await screen.findByLabelText("Operation summary");
+ for(const text of ["text-1","HTTP 429","1.5 s","retry"]) expect(summary.textContent).toContain(text);
+ expect(screen.queryByText("Model request retried")).toBeNull();
+});
 it("limits a tool result to its identity and two facts with no expandable raw detail",async()=>{
  render(<LocaleProvider settings={{get:async()=>({ui_language:"zh-CN"}),update:async value=>value}}><CreationStageCard stage="assets" revision={1} payload={{type:"creation.stage",label:"Action completed",status:"completed",review:false,summary:{operation:"command",tool:"resources.author",facts:[{kind:"outcome",value:"saved"},{kind:"revision",value:2},{kind:"bytes",value:5000}]}}}/></LocaleProvider>);
  const summary=await screen.findByLabelText("操作摘要");expect(summary.textContent).toBe("resources.author · 已保存 · 版本 2");

@@ -1,5 +1,32 @@
 import type { CreationJournalEventV2, CreationTurnV2 } from '@onepix/agent-contracts';
 
+// Only optional discoveries expire at a new request. Durable receipts, current
+// command contracts, errors and the latest observation are admitted separately.
+const discoveryTools = new Set([
+  "creation.tools.describe", "creation.history.read", "workspace.list", "workspace.stat", "workspace.search",
+  "assets.query", "resources.discover", "resources.list",
+]);
+export function optionalCreationEvidence(row: CreationTurnV2["observations"][number], latestUser?: CreationJournalEventV2) {
+  if (!latestUser || !row.source_event || !discoveryTools.has(row.tool.id)) return true;
+  return (row.source_event.action_sequence ?? row.source_event.sequence) > latestUser.sequence;
+}
+
+/** Keep the adjacent clarification separately. Command narration from earlier
+ * requests is redundant with the receipts and is never evidence of completion. */
+export function optionalCreationReplies(events: readonly CreationJournalEventV2[], turn: CreationTurnV2,
+    conversationId: string | undefined, precedingReply: CreationJournalEventV2 | undefined) {
+  const seen = new Set<string>();
+  return events.slice().reverse().filter(event => {
+    const p = event.payload;
+    if (p.type !== "assistant.response" || p.conversation_id !== conversationId || event === precedingReply) return false;
+    if (event.stage !== turn.current_stage || event.sequence <= (turn.current_user_request?.sequence ?? -1)) return false;
+    const key = JSON.stringify([p.text, p.verified_previews]);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).slice(0,8);
+}
+
 /** Collapse only identical neighbouring notices. User messages and different
  * intervening journal records always preserve a new boundary. */
 export function requiredCreationMessages(events: readonly CreationJournalEventV2[]) {

@@ -6,6 +6,7 @@ import {
   TextGenerationImagesUnavailableError,
   type GenerationResourceRef,
   type ProviderFailureCode,
+  type ProviderRateLimitDiagnosticV1,
   type ProviderSnapshotId,
   type SafeProviderProfileV4,
   type TextGenerationRequest,
@@ -24,6 +25,8 @@ import {
 } from "../core/semaphore.js";
 import type { ProviderHttpRequestInput, ProviderHttpResponse } from "../http/contracts.js";
 import type { ProviderHttpTransport } from "../node/http-transport.js";
+import { singleHeader } from "./rate-limit.js";
+import type { snapshotLlmHttpResponseMetadata } from "./response.js";
 
 const CORE_ADAPTER = { id: "provider-core", version: "1.0.0" } as const;
 const CORE_PROVIDER_ID = "provider-core";
@@ -154,11 +157,11 @@ export class LlmProviderOperations {
     const code = transportFailureCode(error.failure.code);
     const issue = code === "CONFIG_INVALID" ? providerLocalConfigurationIssueSchema.safeParse(error.failure.detail) : undefined;
     return this.failure(code, correlationId, modelId, code === "CANCELLED" ? "cancel" : "connect",
-      error.failure.retryable, undefined, issue?.success ? issue.data : undefined);
+      error.failure.retryable, { detail: issue?.success ? issue.data : "Provider operation failed" });
   }
 
   throwForStatus(
-    response: Readonly<Pick<ProviderHttpResponse, "headers" | "status">>,
+    response: ReturnType<typeof snapshotLlmHttpResponseMetadata>,
     correlationId: string,
     modelId: string | undefined,
   ): void {
@@ -170,14 +173,12 @@ export class LlmProviderOperations {
       throw this.failure("PERMISSION_DENIED", correlationId, modelId, "submit", false);
     }
     if (response.status === 429) {
-      throw this.failure(
-        "RATE_LIMITED",
-        correlationId,
-        modelId,
-        "submit",
-        true,
-        parseRetryAfter(response.headers["retry-after"], this.#dependencies.clock.now()),
-      );
+      const diagnostic = response.rate_limit_diagnostic;
+      const delay = parseRetryAfter(singleHeader(response.headers, "retry-after"), this.#dependencies.clock.now());
+      throw this.failure("RATE_LIMITED", correlationId, modelId, "submit", diagnostic?.reason !== "quota", {
+        ...(diagnostic === undefined ? {} : { rate_limit_diagnostic: diagnostic }),
+        ...(delay === undefined ? {} : { retry_after_ms: delay }),
+      });
     }
     if (response.status >= 500 && response.status <= 599) {
       throw this.failure("UPSTREAM_UNAVAILABLE", correlationId, modelId, "submit", true);
@@ -206,18 +207,21 @@ export class LlmProviderOperations {
     modelId: string | undefined,
     phase: "cancel" | "configure" | "connect" | "submit",
     retryable: boolean,
-    retryAfterMs?: number,
-    detail = "Provider operation failed",
+    details: {
+      detail?: string;
+      retry_after_ms?: number;
+      rate_limit_diagnostic?: ProviderRateLimitDiagnosticV1;
+    } = {},
   ): ProviderOperationError {
     return new ProviderOperationError(createProviderFailure({
       adapter: this.#profile.adapter,
       code,
       correlation_id: correlationId,
-      detail,
+      detail: "Provider operation failed",
+      ...details,
       ...(modelId === undefined ? {} : { model_id: modelId }),
       phase,
       provider_id: this.#profile.provider_id,
-      ...(retryAfterMs === undefined ? {} : { retry_after_ms: retryAfterMs }),
       retryable,
     }));
   }

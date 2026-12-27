@@ -35,6 +35,85 @@ it.each(["repeated_success_no_progress", "recovery_exhausted"])("reports %s as a
  const row=projectCreationConversationEvent(event(0,{type:"control.notice",text:`Creation capability unavailable: ${code}`}));
  expect(row?.payload).toEqual({type:"system.notice",notice:"creation_no_progress",code});
 });
+it("recovers the rate limit from earlier retry receipts on a paged historical pause without crossing turns",async()=>{
+ const rows: ReturnType<typeof event>[] = [];
+ const catalog = {schema_version:1,scope:{kind:"global"},system_inventory_digest:"a".repeat(64),after_revision:0,through_revision:0,catalog_revision:0,items:[]};
+ const limited = "Retry explicit temporary model rejection: RATE_LIMITED";
+ for (const [index, reason] of [limited, limited, limited + " private body"].entries()) {
+  const continuation_id = `run:${index}`;
+  rows.push(event(rows.length,{type:"user.message",text:"Continue"}));
+  rows.push(event(rows.length,{type:"continuation.start",continuation_id,model_call_limit:3,tool_call_limit:3}));
+  for(let i=0;i<3;i++) {
+   const request=event(rows.length,{type:"model.request",continuation_id,resource_catalog:catalog,applied_resources:[]});
+   rows.push(request);
+   rows.push(event(rows.length,{type:"model.retry",continuation_id,request_event_id:request.event_id,reason}));
+  }
+  rows.push(event(rows.length,{type:"continuation.yield",continuation_id,reason:"recovery_exhausted"}));
+  rows.push(event(rows.length,{type:"control.notice",text:"Creation capability unavailable: recovery_exhausted"}));
+ }
+ const reader=new CreationConversationReader({visit:async(_id,visit)=>{for(const row of rows)visit(row);}});
+ const first=(await reader.page(task,{after_sequence:6,limit:3})).items;
+ expect(first[0]).toMatchObject({creation:{request_event_id:"original:6"},payload:{type:"creation.stage",rate_limit:{outcome:"limited",attempt:3}}});
+ expect(first[2]?.payload).toMatchObject({type:"system.notice",code:"recovery_exhausted",rate_limit:{outcome:"paused",attempt:3}});
+ expect((await reader.page(task,{before_sequence:10,limit:1})).items).toEqual(first.slice(-1));
+ const second=(await reader.page(task,{after_sequence:9,limit:10})).items;
+ expect(second[3]?.payload).toMatchObject({rate_limit:{outcome:"limited",attempt:1}});
+ expect(second[9]?.payload).toEqual(first[2]?.payload);
+ const unrelated=await reader.page(task,{latest:true,limit:3});
+ expect(unrelated.items[2]?.payload).toEqual({type:"system.notice",notice:"creation_no_progress",code:"recovery_exhausted"});
+ expect(JSON.stringify(unrelated)).not.toMatch(/private body|rate_limit/);
+});
+it("projects a waiting request and its final rejection with one precise pause even when history is paged",async()=>{
+ const run={continuation_id:"run"};
+ const evidence={schema_version:1,http_status:429,reason:"tokens",model_id:"provider/text-model",request_id_hash:"0123456789ab",retry_after_ms:1_000,retry_at:"2026-09-09T00:00:01Z"};
+ const retry={...evidence,attempt:1,outcome:"retrying",delay_ms:1000};
+ const paused={...evidence,attempt:2,outcome:"paused"};
+ const rows=[
+  event(0,{type:"model.retry",...run,request_event_id:"request:1",reason:"Retry explicit temporary model rejection: RATE_LIMITED",rate_limit:retry}),
+  event(1,{type:"model.failure",...run,request_event_id:"request:2",message:"Model request failed: RATE_LIMITED",provider_phase:"submit",rate_limit:paused}),
+  event(2,{type:"continuation.yield",...run,reason:"model_request_failed"}),
+  event(3,{type:"control.notice",text:"Creation capability unavailable: model_request_failed"}),
+ ];
+ const reader=new CreationConversationReader({visit:async(_id,visit)=>{for(const row of rows)visit(row);}});
+ const {items}=await reader.page(task);
+ expect(items[0]).toMatchObject({creation:{request_event_id:"request:1"},payload:{type:"creation.stage",rate_limit:retry}});
+ expect(items[1]).toMatchObject({creation:{request_event_id:"request:2"},payload:{type:"assistant.failure",code:"PROVIDER_RATE_LIMITED",rate_limit:paused}});
+ expect(projectTaskConversation(items)[0]).toMatchObject({failure:{rate_limit:paused},notices:[]});
+ const page=await reader.page(task,{latest:true,limit:1});
+ expect(projectTaskConversation(page.items)[0]?.notices).toMatchObject([{code:"model_request_failed",rate_limit:paused}]);
+});
+it("does not classify exhausted provider quota as a retryable rate limit",()=>{
+ const rate_limit={schema_version:1,http_status:429,reason:"quota",outcome:"paused",attempt:1};
+ const row=projectCreationConversationEvent(event(0,{type:"model.failure",continuation_id:"run",request_event_id:"request:1",
+  message:"Model request failed: RATE_LIMITED",provider_phase:"submit",rate_limit}));
+ expect(row?.payload).toEqual({type:"assistant.failure",stage:"conversation",code:"PROVIDER_RATE_LIMITED",
+  reason:"provider_quota_exceeded",retryable:false,rate_limit});
+});
+it("retains a compaction rate limit and its original timing in history and in a page containing only the pause",async()=>{
+ const run={continuation_id:"run"};
+ const rate_limit={schema_version:1,http_status:429,reason:"tokens",outcome:"paused",attempt:1,model_id:"text-1",request_id_hash:"0123456789ab"};
+ const rows=[
+  event(0,{type:"context.compaction.request",...run,through_sequence:0,history_digest:"a".repeat(64),source_count:1}),
+  event(1,{type:"context.compaction.failure",...run,request_event_id:"original:0",unknown:false,reason:"request_failed",
+    provider_code:"RATE_LIMITED",provider_phase:"submit",rate_limit},"2026-09-09T00:00:01Z"),
+  event(2,{type:"continuation.yield",...run,reason:"context_compaction_failed"}),
+  event(3,{type:"control.notice",text:"Creation capability unavailable: context_compaction_failed"}),
+ ];
+ const reader=new CreationConversationReader({visit:async(_id,visit)=>{for(const row of rows)visit(row);}});
+ const {items}=await reader.page(task);
+ expect(items[1]).toMatchObject({creation:{request_event_id:"original:0"},payload:{type:"creation.stage",label:"Context compaction failed",
+  status:"failed",summary:{operation:"compaction",facts:[{kind:"elapsed_ms",value:1000}]},rate_limit}});
+ expect(items[3]?.payload).toMatchObject({type:"system.notice",code:"context_compaction_failed",rate_limit});
+ expect((await reader.page(task,{latest:true,limit:1})).items).toEqual(items.slice(-1));
+});
+it("only infers a historical compaction rate limit for a confirmed provider rejection",()=>{
+ const payload={type:"context.compaction.failure",continuation_id:"run",request_event_id:"request",reason:"request_failed",
+   provider_code:"RATE_LIMITED",unknown:false};
+ expect(projectCreationConversationEvent(event(0,payload))?.payload).toMatchObject({rate_limit:{reason:"unknown",outcome:"limited"}});
+ for(const patch of [{unknown:true},{reason:"context_changed"},{provider_code:"UPSTREAM_REJECTED"}]) {
+   expect(projectCreationConversationEvent(event(0,{...payload,...patch}))?.payload).not.toHaveProperty("rate_limit");
+ }
+});
 it("retains exact tool result summaries on a later conversation page without exposing parameters or output bodies",async()=>{
  const f=await setup(),rows=[event(0,{type:"user.message",text:"Search assets"}),event(1,{type:"continuation.start",continuation_id:"run",model_call_limit:3,tool_call_limit:3}),event(2,{type:"model.request",continuation_id:"run",resource_catalog:{schema_version:1,scope:{kind:"global"},system_inventory_digest:"a".repeat(64),after_revision:0,through_revision:0,catalog_revision:0,items:[]},applied_resources:[]}),event(3,{type:"model.decision",continuation_id:"run",request_event_id:"original:2",decision:{schema_version:2,type:"command",tool:{id:"assets.query",version:"1.0.0"},input:{query:"PRIVATE_INPUT"},assistant_message:"Search"}}),event(4,{type:"action.intent",continuation_id:"run",decision_event_id:"original:3",operation_id:"op"}),event(5,{type:"action.observation",continuation_id:"run",action_event_id:"original:4",operation_id:"op",status:"succeeded",output:{items:[{body:"PRIVATE_BODY"},{body:"PRIVATE_BODY"}]}})];
  for(const row of rows)await f.journal.append(row,row.sequence===0?null:row.sequence);

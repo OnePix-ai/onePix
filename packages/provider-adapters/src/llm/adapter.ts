@@ -49,6 +49,7 @@ import {
   type LlmAdapterDependencies,
 } from "./operations.js";
 import { decodeChatSse } from "./sse.js";
+import { readRateLimitStream } from "./rate-limit.js";
 import { usesDashScopeChat } from "./bailian.js";
 import {
   pinLlmBinding,
@@ -364,7 +365,7 @@ export class LlmTextAdapter implements TextGenerationPort {
       request.correlation_id,
       request.selection.model_id,
     );
-    let metadata: Readonly<Pick<ProviderHttpResponse, "headers" | "status">>;
+    let metadata: ReturnType<typeof snapshotLlmHttpResponseMetadata>;
     try {
       metadata = snapshotLlmHttpResponseMetadata(transportResponse);
     } catch {
@@ -421,15 +422,19 @@ export class LlmTextAdapter implements TextGenerationPort {
       request.correlation_id,
       request.selection.model_id,
       async (transportResponse) => {
-        let metadata: Readonly<Pick<ProviderHttpResponse, "headers" | "status">>;
+        let metadata: ReturnType<typeof snapshotLlmHttpResponseMetadata>;
         try {
+          const { headers, status } = transportResponse;
           metadata = snapshotLlmHttpResponseMetadata({
-            body: new Uint8Array(),
-            headers: transportResponse.headers,
-            status: transportResponse.status,
+            body: status === 429 ? await readRateLimitStream(transportResponse.body) : new Uint8Array(),
+            headers,
+            status,
           });
         } catch {
           throw this.#operations.outputInvalid(request.correlation_id, request.selection.model_id);
+        }
+        if (signal.aborted) {
+          throw this.#operations.failure("CANCELLED", request.correlation_id, request.selection.model_id, "cancel", false);
         }
         this.#operations.throwForStatus(metadata, request.correlation_id, request.selection.model_id);
         let reportedModel: string | undefined;

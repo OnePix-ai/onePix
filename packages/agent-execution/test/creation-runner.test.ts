@@ -676,11 +676,104 @@ it("recovery backs off an explicit temporary model rejection using a new budgete
  expect(await runner.run({task_session_id:id,continuation_id:"temporary_rejection",model_call_limit:null,tool_call_limit:null,signal:new AbortController().signal})).toMatchObject({reason:"reply"});
  expect(s.turns).toHaveLength(2);expect(sleepForRecovery).toHaveBeenCalledOnce();expect((await s.journal.readHead(id))!.continuation!.model_calls).toBe(2);
 });
-it.each([0,2])("recovery bounds repeated model rejections with %s additional attempts",async maxNoProgressRetries=>{
+it.each([0,1,2])("recovery bounds repeated model rejections with %s additional attempts",async maxNoProgressRetries=>{
  const rejection=async()=>{throw new ProviderOperationError({adapter:{id:"onepix.llm",version:"1.0.0"},code:"RATE_LIMITED",correlation_id:`correlation_${"a".repeat(26)}`,detail:"Temporarily rate limited",phase:"submit",provider_id:"ollama",retryable:true});};
  const s=await setup([rejection,rejection,rejection,reply()]),sleepForRecovery=vi.fn(async()=>{}),runner=new runnerModule.CreationRunner({...s.dependencies,maxNoProgressRetries,sleepForRecovery});
- expect(await runner.run({task_session_id:id,continuation_id:"rejected_models",model_call_limit:null,tool_call_limit:null,signal:new AbortController().signal})).toMatchObject({status:"blocked",reason:maxNoProgressRetries?"recovery_exhausted":"model_request_failed"});
+ expect(await runner.run({task_session_id:id,continuation_id:"rejected_models",model_call_limit:null,tool_call_limit:null,signal:new AbortController().signal})).toMatchObject({status:"blocked",reason:"model_request_failed"});
  expect(s.turns).toHaveLength(maxNoProgressRetries+1);expect(sleepForRecovery).toHaveBeenCalledTimes(maxNoProgressRetries);
+});
+const ratePolicy = {initialDelayMs:15_000, maxDelayMs:120_000, jitterRatio:0, maxRetries:5};
+const limitedModel = (reason:"tokens"|"quota"|"requests",retryAfter=0,resetAfter=0) => async () => {
+  throw new ProviderOperationError({adapter:{id:"onepix.llm",version:"1.0.0"},code:"RATE_LIMITED",
+    correlation_id:`correlation_${"a".repeat(26)}`,detail:"do not persist provider text",phase:"submit",provider_id:"openai",
+    model_id:"gpt-6.3-astra",retryable:true,retry_after_ms:retryAfter,
+    rate_limit_diagnostic:{schema_version:1,http_status:429,reason,request_id_hash:"123456abcdef",reset_after_ms:resetAfter}});
+};
+const limitedRun = {task_session_id:id,continuation_id:"rate_limit",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal};
+it.each([
+  ["requests",0,0,5000,5,[15_000,30_000]],
+  ["tokens",45_000,60_000,278199,5,[60_000]],
+  ["quota",0,0,5000,5,[]],
+  ["tokens",121_000,0,5000,5,[]],
+  ["requests",0,0,5000,0,[]],
+] as const)("rate limit %s respects provider and host budgets (%i, %i, %i, %i)", async (reason,retryAfter,resetAfter,tokens,maxRetries,expected) => {
+  const s=await setup(Array.from({length:6},()=>limitedModel(reason,retryAfter,resetAfter)));
+  const journal=await contextTestJournal(s), waits:number[]=[];
+  const runner=new runnerModule.CreationRunner({...s.dependencies, maxNoProgressRetries:5,
+    rateLimitPolicy:{...ratePolicy,maxRetries},sleepForRecovery:async ms=>{waits.push(ms);},
+    context:{...s.dependencies.context,measure:()=>({schema_version:1,input_bytes:tokens*2,input_tokens_estimate:tokens,
+      input_budget_tokens:959040,utilization:tokens/959040,fits:true,band:"normal",estimation:"utf8-conservative-v1"})}});
+  expect(await runner.run(limitedRun)).toMatchObject({status:"blocked",reason:"model_request_failed"});
+  expect(waits).toEqual(expected);
+  expect(s.turns).toHaveLength(expected.length+1);
+  expect(journal.head?.continuation?.model_calls).toBe(expected.length+1);
+  expect(journal.events.filter(e=>e.payload.type==="model.retry").map(e=>e.payload)).toMatchObject(expected.map((delay_ms,i)=>({
+    rate_limit:{attempt:i+1,delay_ms,retry_at:expect.any(String),outcome:"retrying"}})));
+  expect(journal.events.find(e=>e.payload.type==="model.failure")?.payload).toMatchObject({message:"Model request failed: RATE_LIMITED",
+    rate_limit:{schema_version:1,http_status:429,model_id:"gpt-6.3-astra",reason,request_id_hash:"123456abcdef",outcome:"paused",
+      attempt:expected.length+1,...(retryAfter?{retry_at:expect.any(String)}:{})}});
+  expect(JSON.stringify(journal.events)).not.toContain("do not persist provider text");
+  expect(s.counts().submits).toBe(0);
+});
+it("rate limit never waits or promises a retry past the model call budget",async()=>{
+  const s=await setup([limitedModel("requests"),reply()]),journal=await contextTestJournal(s),sleepForRecovery=vi.fn(async()=>{});
+  const runner=new runnerModule.CreationRunner({...s.dependencies,rateLimitPolicy:ratePolicy,sleepForRecovery});
+  await runner.run({...limitedRun,model_call_limit:1});
+  expect(sleepForRecovery).not.toHaveBeenCalled();
+  expect(journal.events.some(e=>e.payload.type==="model.retry")).toBe(false);
+  expect(s.turns).toHaveLength(1);
+});
+it("rate limit replay observes the remaining server delay without renewing the retry allowance",async()=>{
+  const s=await setup([limitedModel("tokens",45_000),limitedModel("tokens",45_000),reply()]);
+  const journal=await contextTestJournal(s);
+  const dependencies={...s.dependencies,maxNoProgressRetries:5,rateLimitPolicy:{...ratePolicy,maxRetries:1}};
+  const first=new runnerModule.CreationRunner({...dependencies,sleepForRecovery:async()=>{throw Error("host_shutdown");}});
+  expect(await first.run(limitedRun)).toMatchObject({reason:"host_shutdown"});
+  expect(s.turns).toHaveLength(1);
+  // A stale display timestamp cannot override the recorded server delay.
+  const waits:number[]=[],restored=new ContextTestJournal(journal.events.map(event=>{
+    const p=event.payload;
+    return p.type==="model.retry" && p.rate_limit
+      ? {...event,payload:{...p,rate_limit:{...p.rate_limit,retry_at:event.timestamp}}} : event;
+  }));
+  const restart=new runnerModule.CreationRunner({...dependencies,journal:restored,
+    clock:{now:()=>new Date(clock.now().getTime()+12_000)},sleepForRecovery:async ms=>{waits.push(ms);}});
+  expect(await restart.run(limitedRun)).toMatchObject({reason:"model_request_failed"});
+  expect(waits).toEqual([33_000]);
+  expect(s.turns).toHaveLength(2);
+  expect(restored.events.find(e=>e.payload.type==="model.failure")?.payload).toMatchObject({rate_limit:{attempt:2,outcome:"paused"}});
+});
+it("rate limit waits are cancellable before another model or tool submission",async()=>{
+  const s=await setup([limitedModel("requests"),reply()]),journal=await contextTestJournal(s),controller=new AbortController();
+  const runner=new runnerModule.CreationRunner({...s.dependencies,rateLimitPolicy:ratePolicy,
+    sleepForRecovery:async (_,signal)=>{controller.abort();signal.throwIfAborted();}});
+  expect(await runner.run({...limitedRun,signal:controller.signal})).toMatchObject({status:"cancelled"});
+  expect(journal.head?.continuation?.model_calls).toBe(1);
+  expect(s.counts().submits).toBe(0);
+});
+it("rate limit uses the settled active-time allowance before promising a retry",async()=>{
+  let elapsed=0;
+  const s=await setup([async()=>{elapsed=10_000;return limitedModel("requests")();},reply()]);
+  const journal=await contextTestJournal(s);
+  const runner=new runnerModule.CreationRunner({...s.dependencies,rateLimitPolicy:ratePolicy,
+    executionTimePolicy:{schema_version:1,max_active_ms:10_000,max_dispatch_ms:10_000},activeTimeClock:{now:()=>elapsed}});
+  expect(await runner.run(limitedRun)).toMatchObject({reason:"model_request_failed"});
+  expect(journal.events.some(e=>e.payload.type==="model.retry")).toBe(false);
+  expect(journal.head?.continuation?.execution_time?.charged_ms).toBe(10_000);
+});
+it("rate limit replay between a terminal rejection and yield cannot dispatch without fresh intent",async()=>{
+  const s=await setup([limitedModel("quota"),reply()]),journal=await contextTestJournal(s);
+  const first=new runnerModule.CreationRunner({...s.dependencies,rateLimitPolicy:ratePolicy});
+  expect(await first.run(limitedRun)).toMatchObject({reason:"model_request_failed"});
+  expect(journal.events.at(-1)?.payload.type).toBe("continuation.yield");
+  const restored=new ContextTestJournal(journal.events.slice(0,-1));
+  const restart=new runnerModule.CreationRunner({...s.dependencies,journal:restored,rateLimitPolicy:ratePolicy});
+  expect(await restart.run(limitedRun)).toMatchObject({reason:"model_request_failed"});
+  expect(restored.head?.continuation?.status).toBe("yielded");
+  expect(s.turns).toHaveLength(1);
+  await restart.message({task_session_id:id,event_id:"quota_restored",text:"The quota has been replenished. Continue."});
+  expect(await restart.run(limitedRun)).toMatchObject({reason:"reply"});
+  expect(s.turns).toHaveLength(2);
 });
 it("research evidence and resource notices enter next turn, then proposal commits and verified review yields without another model call", async () => {
   const proposal = creationFixture(); proposal.revision = 1; proposal.shots[2]!.caption = "Edited third shot";
@@ -737,6 +830,53 @@ it("stops at essential context limitation without dropping user intent or chargi
   const s = await setup([reply()]); s.dependencies.context.fits = () => false;
   expect((await s.run()).reason).toBe("context_limit"); expect(s.turns).toHaveLength(0);
   expect((await s.journal.readHead(id))!.continuation!.model_calls).toBe(0);
+});
+it("binds workspace read locations from each original action without editing journal receipts",async()=>{
+  const ref={id:"workspace.read",version:"1.0.0"}, text="灯光", output={schema_version:1,text,offset:0,byte_length:6,total_bytes:6,sha256:"d".repeat(64)};
+  const read:AgentCommandDefinition<unknown,unknown>={...ref,approval:"never",description:"Read a page",idempotency:"safe",
+    sideEffect:"local-read",inputSchema:z.unknown(),outputSchema:z.unknown(),execute:async()=>output};
+  const command=(path:string):CreationDecisionV2=>({schema_version:2,type:"command",assistant_message:"Read script",tool:ref,
+    input:{schema_version:1,operation:"read",root_id:"root_project",path,offset:0,length:8192}});
+  const paths=["剧本/第01集.md","剧本/第02集.md"];
+  const s=await setup([...paths.map(command),reply()],undefined,undefined,[read]);
+  const journal=await contextTestJournal(s);
+  expect(await s.run()).toMatchObject({reason:"reply"});
+  expect(s.turns.at(-1)!.observations).toMatchObject(paths.map(path=>({source_event:{workspace_read:{root_id:"root_project",path}},output})));
+  const receipts=journal.events.flatMap(event=>event.payload.type==="action.observation"?[event.payload.output]:[]);
+  expect(receipts).toEqual([output,output]);
+});
+it("keeps the current clarification while retiring superseded discovery and command narration across requests",async()=>{
+  const describe={id:"creation.tools.describe",version:"1.0.0",description:"Describe a command",approval:"never",
+    idempotency:"safe",sideEffect:"local-read",inputSchema:z.unknown(),outputSchema:z.unknown(),
+    execute:async()=>({descriptor:{tool,input_schema:{type:"object",description:"Earlier contract"}}})} satisfies AgentCommandDefinition<unknown,unknown>;
+  const command:CreationDecisionV2={schema_version:2,type:"command",assistant_message:"Gathering earlier context",
+    tool:{id:describe.id,version:describe.version},input:{tool}};
+  const question="Which shot should change?";
+  const s=await setup([command,{...command,tool,input:{query:"first scene"}},{...reply(),assistant_message:question},reply()],undefined,undefined,[describe]);
+  const journal=await contextTestJournal(s);
+  expect(await s.run()).toMatchObject({reason:"reply"});
+  expect(s.turns[2]!.observations.some(row=>row.tool.id===describe.id)).toBe(true);
+  await s.runner.message({task_session_id:id,event_id:"shot-answer",text:"Only shot_2"});
+  expect(await s.run("next_request")).toMatchObject({reason:"reply"});
+  const current=s.turns.at(-1)!;
+  expect(current.messages.map(row=>row.text)).toEqual(["Research and prepare a film; keep the chosen visuals",question,"Only shot_2"]);
+  expect(current.observations.map(row=>row.tool.id)).toEqual([tool.id]);
+  expect(journal.events.some(event=>event.payload.type==="action.observation"&&JSON.stringify(event.payload.output).includes("Earlier contract"))).toBe(true);
+});
+it("packs the chosen reads in one pass when their combined prompt fits",async()=>{
+  const commands=Array.from({length:6},(_,index):CreationDecisionV2=>({schema_version:2,type:"command",
+    assistant_message:"Checking material",tool,input:{query:`scene ${index}`}}));
+  const s=await setup([...commands,reply()]);
+  await contextTestJournal(s);
+  const counts=new Set<number>();
+  s.dependencies.context.fits=(turn:CreationTurnV2)=>{
+    if(s.counts().reads===6)counts.add(turn.observations.length);
+    return true;
+  };
+  expect(await s.run()).toMatchObject({reason:"reply"});
+  expect(s.turns.at(-1)!.observations).toHaveLength(6);
+  expect([...counts]).toEqual([1,6]);
+  expect(s.turns.at(-1)!.messages.filter(row=>row.role==="assistant")).toHaveLength(1);
 });
 it("keeps recent research evidence within the actual context budget and retains full journal results", async () => {
   const command: CreationDecisionV2 = { schema_version: 2, type: "command", assistant_message: "Research", tool, input: { query: "film" } };
@@ -1993,6 +2133,22 @@ it("does not spend a summary on a normal turn with 16 user messages and 34 contr
  expect(s.turns[0]!.messages.map(m=>m.text)).toContain("Keep shot 2");
 });
 
+it("rate limit in optional context compaction pauses without submitting an even larger request",async()=>{
+ const s=await setup([reply()]),journal=await contextTestJournal(s);
+ const summarizeContext=vi.fn(limitedModel("tokens",60_000));
+ Object.assign(s.dependencies.decisions,{summarizeContext});
+ for(let n=2;n<=12;n++)await s.runner.message({task_session_id:id,event_id:`summary_limit_${n}`,text:`Keep shot ${n}`});
+ const runner=new runnerModule.CreationRunner({...s.dependencies,context:{fits:()=>true,measure:()=>({
+  schema_version:1,band:"compact",estimation:"utf8-conservative-v1",fits:true,input_budget_tokens:100000,input_tokens_estimate:85000,input_bytes:170000,utilization:.85,
+ })}});
+ expect(await runner.run(limitedRun)).toMatchObject({status:"blocked",reason:"context_compaction_failed"});
+ expect(journal.events.find(e=>e.payload.type==="context.compaction.failure")?.payload).toMatchObject({
+  provider_code:"RATE_LIMITED",unknown:false,rate_limit:{reason:"tokens",retry_after_ms:60_000,model_id:"gpt-6.3-astra",outcome:"paused"},
+ });
+ expect(summarizeContext).toHaveBeenCalledOnce();
+ expect(s.turns).toHaveLength(0);
+ expect(journal.head?.continuation?.model_calls).toBe(1);
+});
 it('pauses the main continuation when compaction fails without replaying the same failed source',async()=>{
  const s=await setup([reply()]);const journal=await contextTestJournal(s);let summaries=0;
  Object.assign(s.dependencies.decisions,{summarizeContext:async()=>{summaries++;throw new ProviderOperationError({adapter:{id:'provider',version:'1.0.0'},code:'OUTPUT_INVALID',phase:'submit',provider_id:'fixture',correlation_id:`correlation_${'a'.repeat(26)}`,retryable:false,detail:'invalid_summary'});}});

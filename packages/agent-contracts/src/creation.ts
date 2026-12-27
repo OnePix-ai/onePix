@@ -1,6 +1,7 @@
 import { taskHistoryQuotesSchema } from "@onepix/domain";
 import { creationContextCheckpointSchema } from "./creation-context.js";
 import {creationFileContextsSchema} from "./creation-file-context.js";
+import { workspaceReadLocatorSchema } from "./workspace.js";
 import { creationOutputFeedbackSchema } from "./creation-output-feedback.js";
 import { agentPublicDiagnosticV1Schema, agentPublicErrorCodeSchema } from "./planning-failure.js";
 import { providerSnapshotIdSchema } from "@onepix/model-ports/provider-snapshot-id";
@@ -73,8 +74,14 @@ const observationSchema = z.object({
   output: toolJson,
   disposition: creationOperationDispositionSchema.optional(),
   /** Host journal provenance; output data cannot establish when an action ran. */
-  source_event: z.object({event_id:identifier,sequence:revision,timestamp:z.iso.datetime({offset:true}),action_sequence:revision.optional()}).strict().optional(),
-}).strict();
+  source_event: z.object({
+    event_id:identifier, sequence:revision, timestamp:z.iso.datetime({offset:true}), action_sequence:revision.optional(),
+    workspace_read: workspaceReadLocatorSchema.optional(),
+  }).strict().optional(),
+}).strict().refine(row => !row.source_event?.workspace_read ||
+  row.tool.id === "workspace.read" && row.status === "succeeded" &&
+  row.source_event.action_sequence !== undefined && row.source_event.action_sequence < row.source_event.sequence,
+  "Workspace locator must belong to a successful read");
 
 /** Host-observed planning failure only; it neither changes user intent nor grants another attempt. */
 export const creationPlanningObservationSchema = z.object({

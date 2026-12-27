@@ -69,6 +69,7 @@ export interface TokenPlanTextAdapterDependencies {
 }
 
 export class TokenPlanModelCatalogClient {
+  readonly #operations: LlmProviderOperations;
   readonly #dependencies: LlmAdapterDependencies;
   readonly #profile: SafeProviderProfileV4;
 
@@ -79,6 +80,7 @@ export class TokenPlanModelCatalogClient {
     try {
       this.#profile = assertTokenPlanProfile(profileValue);
       this.#dependencies = snapshotLlmAdapterDependencies(dependenciesValue);
+      this.#operations = new LlmProviderOperations(this.#profile, this.#dependencies);
     } catch {
       throw invalidAdapter();
     }
@@ -131,13 +133,13 @@ export class TokenPlanModelCatalogClient {
       signal,
       modelId,
     );
-    let metadata: Readonly<Pick<ProviderHttpResponse, "headers" | "status">>;
+    let metadata: ReturnType<typeof snapshotLlmHttpResponseMetadata>;
     try {
       metadata = snapshotLlmHttpResponseMetadata(transportResponse);
     } catch {
       throw this.#outputInvalid(modelId);
     }
-    this.#throwForStatus(metadata, modelId);
+    this.#operations.throwForStatus(metadata, CORE_CORRELATION_ID, modelId);
     let response: ProviderHttpResponse;
     try {
       response = snapshotLlmHttpResponse(transportResponse);
@@ -215,32 +217,6 @@ export class TokenPlanModelCatalogClient {
     }
   }
 
-  #throwForStatus(
-    response: Readonly<Pick<ProviderHttpResponse, "headers" | "status">>,
-    modelId: string,
-  ): void {
-    if (response.status >= 200 && response.status < 300) return;
-    if (response.status === 401) {
-      throw this.#failure("AUTHENTICATION_FAILED", modelId, "submit", false);
-    }
-    if (response.status === 403) {
-      throw this.#failure("PERMISSION_DENIED", modelId, "submit", false);
-    }
-    if (response.status === 429) {
-      throw this.#failure(
-        "RATE_LIMITED",
-        modelId,
-        "submit",
-        true,
-        parseRetryAfter(response.headers["retry-after"], this.#dependencies.clock.now()),
-      );
-    }
-    if (response.status >= 500 && response.status <= 599) {
-      throw this.#failure("UPSTREAM_UNAVAILABLE", modelId, "submit", true);
-    }
-    throw this.#failure("UPSTREAM_REJECTED", modelId, "submit", false);
-  }
-
   #outputInvalid(modelId: string): ProviderOperationError {
     return new ProviderOperationError(createProviderFailure({
       adapter: this.#profile.adapter,
@@ -259,7 +235,6 @@ export class TokenPlanModelCatalogClient {
     modelId: string,
     phase: "cancel" | "configure" | "connect" | "submit",
     retryable: boolean,
-    retryAfterMs?: number,
   ): ProviderOperationError {
     return new ProviderOperationError(createProviderFailure({
       adapter: this.#profile.adapter,
@@ -269,7 +244,6 @@ export class TokenPlanModelCatalogClient {
       model_id: modelId,
       phase,
       provider_id: this.#profile.provider_id,
-      ...(retryAfterMs === undefined ? {} : { retry_after_ms: retryAfterMs }),
       retryable,
     }));
   }
@@ -409,7 +383,7 @@ export class TokenPlanTextAdapter implements TextGenerationPort {
               request.correlation_id,
               request.selection.model_id,
             );
-            let metadata: Readonly<Pick<ProviderHttpResponse, "headers" | "status">>;
+            let metadata: ReturnType<typeof snapshotLlmHttpResponseMetadata>;
             try {
               metadata = snapshotLlmHttpResponseMetadata(transportResponse);
             } catch {
@@ -424,7 +398,7 @@ export class TokenPlanTextAdapter implements TextGenerationPort {
                 detail: "context_window_exceeded",
               }));
             }
-            this.#throwForStatus(
+            this.#operations.throwForStatus(
               metadata,
               request.correlation_id,
               request.selection.model_id,
@@ -523,55 +497,6 @@ export class TokenPlanTextAdapter implements TextGenerationPort {
     }
   }
 
-  #throwForStatus(
-    response: Readonly<Pick<ProviderHttpResponse, "headers" | "status">>,
-    correlationId: string,
-    modelId: string,
-  ): void {
-    if (response.status >= 200 && response.status < 300) return;
-    if (response.status === 401) {
-      throw this.#failure(
-        "AUTHENTICATION_FAILED",
-        correlationId,
-        modelId,
-        "submit",
-        false,
-      );
-    }
-    if (response.status === 403) {
-      throw this.#failure("PERMISSION_DENIED", correlationId, modelId, "submit", false);
-    }
-    if (response.status === 429) {
-      throw this.#failure(
-        "RATE_LIMITED",
-        correlationId,
-        modelId,
-        "submit",
-        true,
-        parseRetryAfter(
-          response.headers["retry-after"],
-          this.#dependencies.clock.now(),
-        ),
-      );
-    }
-    if (response.status >= 500 && response.status <= 599) {
-      throw this.#failure(
-        "UPSTREAM_UNAVAILABLE",
-        correlationId,
-        modelId,
-        "submit",
-        true,
-      );
-    }
-    throw this.#failure(
-      "UPSTREAM_REJECTED",
-      correlationId,
-      modelId,
-      "submit",
-      false,
-    );
-  }
-
   #outputInvalid(
     correlationId: string,
     modelId: string,
@@ -598,7 +523,6 @@ export class TokenPlanTextAdapter implements TextGenerationPort {
     modelId: string,
     phase: "cancel" | "configure" | "connect" | "submit",
     retryable: boolean,
-    retryAfterMs?: number,
   ): ProviderOperationError {
     return new ProviderOperationError(createProviderFailure({
       adapter: this.#profile.adapter,
@@ -608,7 +532,6 @@ export class TokenPlanTextAdapter implements TextGenerationPort {
       model_id: modelId,
       phase,
       provider_id: this.#profile.provider_id,
-      ...(retryAfterMs === undefined ? {} : { retry_after_ms: retryAfterMs }),
       retryable,
     }));
   }
@@ -675,18 +598,6 @@ function createAbortableSleeper(clock: ProviderSemaphoreClock): {
       });
     },
   };
-}
-
-function parseRetryAfter(value: string | undefined, nowMs: number): number | undefined {
-  if (value === undefined || value.length === 0) return undefined;
-  if (/^(?:0|[1-9][0-9]{0,14})$/u.test(value)) {
-    const milliseconds = Number(value) * 1_000;
-    return Number.isSafeInteger(milliseconds) ? milliseconds : undefined;
-  }
-  const retryAtMs = Date.parse(value);
-  if (!Number.isFinite(retryAtMs)) return undefined;
-  const delayMs = retryAtMs - nowMs;
-  return Number.isSafeInteger(delayMs) ? Math.max(0, delayMs) : undefined;
 }
 
 function transportFailureCode(code: ProviderFailureCode): ProviderFailureCode {

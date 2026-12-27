@@ -1283,6 +1283,33 @@ describe("provider contracts", () => {
     }).detail).toBe("[REDACTED]");
   });
 
+  it("allows only finite 429 observations and a hashed request identifier in provider failures", () => {
+    const diagnostic = {
+      schema_version: 1, http_status: 429, reason: "tokens",
+      request_id_hash: "55ff07919c13", reset_after_ms: 1_500,
+    };
+    const failure = {
+      adapter: { id: "llm-text", version: "1.0.0" },
+      code: "RATE_LIMITED", phase: "submit", retryable: true,
+      correlation_id: "correlation_01j00000000000000000000000",
+      provider_id: "openai", detail: "Provider operation failed",
+      retry_after_ms: 2_000, rate_limit_diagnostic: diagnostic,
+    };
+    const error = new ProviderOperationError(failure);
+    expect(error.failure).toEqual(failure);
+    expect(Object.isFrozen(error.failure.rate_limit_diagnostic)).toBe(true);
+    for (const patch of [
+      { reason: "private" }, { http_status: 400 }, { schema_version: 2 },
+      { request_id_hash: "req-original" }, { request_id_hash: "abc" },
+      { reset_after_ms: -1 }, { reset_after_ms: 0.1 }, { reset_after_ms: 2 ** 53 },
+      { message: "private" }, { headers: { authorization: "Bearer private" } },
+    ]) {
+      expect(providerFailureSchema.safeParse({
+        ...failure, rate_limit_diagnostic: { ...diagnostic, ...patch },
+      }).success).toBe(false);
+    }
+  });
+
   it("accepts full snapshots only with a deterministic snapshot identifier", () => {
     const profile = safeProviderProfileV4Schema.parse({
       ...v4ProfileIdentity("Text", "openai-compatible"),

@@ -8,6 +8,7 @@ import { useWorkspaceClient } from "../../workspace-client.js";
 import { DetailDialog } from "./ConversationDetails.js";
 import { TraceReceipt } from "./TraceReceipt.js";
 import { creationStageLabels } from "./CreationStageCard.js";
+import { formatModelRateLimit } from "./model-rate-limit.js";
 import { reportFacts, reportTitle } from "./CollaborationCard.js";
 import type { TaskConversationTurn } from "./task-conversation-turns.js";
 import "./conversation-trace.css";
@@ -175,11 +176,14 @@ function projectRows(trace:ConversationTrace,t:T,locale:string) {
     const report=event.type==="creation.stage" ? event.collaboration : undefined;
     const elapsed=report?.elapsed_ms ?? (event.type==="creation.stage" ? event.summary?.facts.find(fact=>fact.kind==="elapsed_ms")?.value : undefined);
     const duration=typeof elapsed==="number" ? format(elapsed)+" ms" : undefined;
-    const title=describe(event,t);
+    const compaction = event.type==="creation.stage" && event.summary?.operation==="compaction" ||
+      event.type==="system.notice" && event.code==="context_compaction_failed";
+    const limit = "rate_limit" in event && event.rate_limit ? formatModelRateLimit(event.rate_limit,t,locale,compaction) : undefined;
+    const title=limit?.title ?? describe(event,t);
     const tool=event.type==="creation.stage" ? event.summary?.tool : undefined;
-    const note=details(event,t,format).join(" · ");
-    const issue=isIssue(event);
-    const kind=category(event);
+    const note=limit?.details ?? details(event,t,format).join(" · ");
+    const issue=!!limit || isIssue(event);
+    const kind=limit ? "model" : category(event);
     const start=typeof elapsed==="number" ? at-elapsed : at;
     const time=clock.format(at);
     return {event,title,tool,note,issue,kind,start,at,time,duration,agent:report?.role,reference:reference(event)};

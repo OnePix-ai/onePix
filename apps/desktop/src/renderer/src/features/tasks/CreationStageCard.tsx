@@ -2,6 +2,7 @@ import type {CreationStage, TaskConversationEventV1} from "@onepix/domain";
 import type {MessageKey} from "../../localization/catalogs.js";
 import {useI18n} from "../../localization/LocaleProvider.js";
 import {useWorkspaceClient} from "../../workspace-client.js";
+import { formatModelRateLimit } from "./model-rate-limit.js";
 type Payload=Extract<TaskConversationEventV1["payload"],{type:"creation.stage"}>;
 
 export const creationStageLabels: Readonly<Record<string, MessageKey>> = {
@@ -47,15 +48,16 @@ export function CreationStageCard({payload,stage,revision,attempts,partialSeries
   if(fact.kind==="error")return t(`creation.process.error.${fact.value}`);
   return t(`creation.process.${fact.kind}`,{value:format.format(fact.kind==="elapsed_ms"?fact.value/1000:fact.value)});
  });
- const text=[lead,...facts].filter(Boolean).join(" · ");
+ const limit=payload.rate_limit && formatModelRateLimit(payload.rate_limit,t,locale,summary?.operation==="compaction");
+ const text=limit?.details ?? [lead,...facts].filter(Boolean).join(" · ");
  const budget=summary?.context_budget??previous?.context_budget;
- const contextText=budget?t("creation.process.contextBudget",{
+ const contextText=budget&&!limit?t("creation.process.contextBudget",{
   budget:format.format(budget.input_budget_tokens),source:t(`contextBudget.source.${budget.source}`),
  }):undefined;
  const label=Object.hasOwn(creationStageLabels,payload.label)?creationStageLabels[payload.label]:undefined;
- const title=liveStep&&payload.label==="Model request started"?t("creation.process.model.thinking"):
+ const title=limit?.title ?? (liveStep&&payload.label==="Model request started"?t("creation.process.model.thinking"):
   partialSeriesAudio&&payload.label==="Creation finished"?t("creation.series.delivery.audioPending"):
-  summary?.disposition?t(`creation.process.disposition.${summary.disposition}`):label?t(label):payload.label;
+  summary?.disposition?t(`creation.process.disposition.${summary.disposition}`):label?t(label):payload.label);
  return <section className="creation-stage-card creation-process-card" data-stage-status={payload.status}>
   <Tool title={title} state={payload.status==="failed"?"error":payload.status==="running"?(historical?"idle":"ongoing"):
    payload.status==="completed"?"done":"warning"}>
