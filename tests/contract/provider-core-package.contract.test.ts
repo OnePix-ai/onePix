@@ -440,6 +440,7 @@ describe("PROVIDER_CORE production package contract", () => {
       "packages/provider-adapters/src/llm/provider-codecs/contracts.ts",
       "packages/provider-adapters/src/llm/provider-codecs/index.ts",
       "packages/provider-adapters/src/llm/provider-codecs/openai-chat.ts",
+      "packages/provider-adapters/src/llm/rate-limit.ts",
       "packages/provider-adapters/src/llm/registration.ts",
       "packages/provider-adapters/src/llm/request.ts",
       "packages/provider-adapters/src/llm/response.ts",
@@ -468,6 +469,7 @@ describe("PROVIDER_CORE production package contract", () => {
   it.each([
     ...modelCapabilitySourcePaths,
     "packages/provider-adapters/src/llm/catalog-modalities.ts",
+    "packages/provider-adapters/src/llm/rate-limit.ts",
     "packages/provider-adapters/src/llm/vision.ts",
   ])(
     "scans the governed model capability source %s for sensitive provider assignments",
