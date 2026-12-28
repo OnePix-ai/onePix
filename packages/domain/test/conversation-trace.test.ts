@@ -2,6 +2,23 @@ import { expect, it } from "vitest";
 import { isCollaborationAddress, collaborationIndex, conversationTrace, taskConversationEventSchema, type CollaborationProgress, type TaskConversationEventV1 } from "../src/index.js";
 
 const session = "task_session_" + "s".repeat(26);
+it("exports a workspace failure without private diagnostics or unrelated action data",()=>{
+ const stage=event(1,{type:"creation.stage",label:"Action failed",status:"failed",review:false,
+   summary:{tool:"workspace.read",operation:"command",facts:[]}},"read1");
+ const inspect=(code:string,tool="workspace.read")=>{
+  const item={...stage,payload:{...stage.payload,summary:{tool,operation:"command",facts:[]},workspace_failure:code}} as TaskConversationEventV1;
+  return {valid:taskConversationEventSchema.safeParse(item).success,
+    receipt:conversationTrace({task_session_id:session,conversation:[item]}).events[0]};
+ };
+ expect(inspect("workspace_file_not_found")).toMatchObject({valid:true,receipt:{workspace_failure:"workspace_file_not_found"}});
+ expect(inspect("/private/path").valid).toBe(false);
+ expect(inspect("/private/path").receipt).not.toHaveProperty("workspace_failure");
+ expect(inspect("workspace_file_not_found","assets.query").receipt).not.toHaveProperty("workspace_failure");
+ const history={...stage,payload:{...stage.payload,summary:{tool:"creation.history.read",operation:"command",facts:[]},
+  history_failure:"history_offset_not_utf8_boundary"}} as TaskConversationEventV1;
+ expect(taskConversationEventSchema.safeParse(history).success).toBe(true);
+ expect(conversationTrace({task_session_id:session,conversation:[history]}).events[0]).toHaveProperty("history_failure","history_offset_not_utf8_boundary");
+});
 it("exports only bounded interruption evidence without attributing an unsent turn to a provider call",()=>{
   const interruption={schema_version:1,reason:"execution_lease_lost",request_status:"not_dispatched",
     model_id:"provider/text-v1",lease_reason:"keepalive",heartbeat_gap_ms:2400} as const;

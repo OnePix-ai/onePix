@@ -4,6 +4,20 @@ import {cleanup,render,screen} from "@testing-library/react";
 import {CreationStageCard} from "../../src/renderer/src/features/tasks/CreationStageCard.js";
 import {LocaleProvider} from "../../src/renderer/src/localization/LocaleProvider.js";
 afterEach(cleanup);
+it.each([
+ ["workspace_time_binding_mismatch","Workspace execution time policy mismatch"],
+ ["workspace_not_authorized","Workspace access denied"],
+ ["workspace_file_not_found","Workspace file or folder not found"],
+ ["workspace_operation_timeout","Workspace operation timed out"],
+ ["workspace_operation_outcome_unknown","Workspace operation outcome unknown"],
+] as const)("explains %s without dropping tool timing", async (workspace_failure, title)=>{
+ render(<CreationStageCard stage="brief" revision={14} payload={{
+   type:"creation.stage",label:"Action failed",status:"failed",review:false,workspace_failure,
+   summary:{operation:"command",tool:"workspace.read",facts:[{kind:"elapsed_ms",value:41876}]},
+ }}/>);
+ expect(await screen.findByText(title)).toBeTruthy();
+ expect(screen.getByLabelText("Operation summary").textContent).toContain("workspace.read · Elapsed 41.9 s");
+});
 it("requires receipt checks when a historical interruption has no dispatch evidence",async()=>{
  render(<CreationStageCard stage="brief" revision={14} payload={{
    type:"creation.stage",label:"Creation interrupted",status:"yielded",review:false,

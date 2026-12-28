@@ -1,8 +1,9 @@
 import type { TaskConversationEventV1, TaskSessionOutcome, TaskSessionPhase } from "./task-session.js";
 import type { TaskResourceUsageV1 } from "./task-resource-usage.js";
 import { collaborationIndex, collaborationReceiptSchema, effectiveCollaborationStatus } from "./collaboration-progress.js";
-import { creationProcessSummarySchema } from "./creation-process-summary.js";
+import { creationProcessSummarySchema, historyReadFailureSchema } from "./creation-process-summary.js";
 import { conversationModelRateLimitSchema } from "./model-rate-limit.js";
+import { workspaceFailureCodeSchema } from "./workspace-failure.js";
 import { creationConversationInterruptionSchema } from "./creation-interruption.js";
 
 type Event = TaskConversationEventV1;
@@ -42,9 +43,17 @@ function receipt(event: Event, turn: number, requestNumber: number | undefined) 
       // Reproject even structurally typed input. Never pass a producer's object
       // through to inspect or the clipboard with additional, unvalidated keys.
       const summary = payload.summary && publicSummary.safeParse(payload.summary);
+      const workspaceFailure = (payload.status === "failed" || payload.status === "unknown") &&
+        summary?.success && summary.data.operation === "command" && summary.data.tool?.startsWith("workspace.") &&
+        workspaceFailureCodeSchema.safeParse(payload.workspace_failure).data;
+      const historyFailure = payload.status === "failed" &&
+        summary?.success && summary.data.operation === "command" && summary.data.tool === "creation.history.read" &&
+        historyReadFailureSchema.safeParse(payload.history_failure).data;
       const interruption = payload.interruption && creationConversationInterruptionSchema.safeParse(payload.interruption).data;
       return {...base, ...diagnostic, type:payload.type, status:payload.status,
         ...(interruption && {interruption}),
+        ...(workspaceFailure && {workspace_failure:workspaceFailure}),
+        ...(historyFailure && {history_failure:historyFailure}),
         ...(payload.collaboration && {collaboration:collaborationReceiptSchema.parse(payload.collaboration)}),
         ...(labels.has(payload.label) && {label:payload.label}), ...(summary?.success && {summary:summary.data})};
     }

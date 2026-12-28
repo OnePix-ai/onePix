@@ -21,6 +21,22 @@ function repairFixture(){
  const describe=(id:string,kind?:string)=>call("creation.tools.describe",{tool:{id},...(kind?{pipeline_kind:kind}:{})},{descriptor:{tool:{id},input_schema:{type:"object"}}});
  return {...f,call,reject,list,describe,snapshot:(limit=5)=>f.tracker.snapshot("brief",0,limit)};
 }
+it.each(["workspace_time_binding_mismatch","workspace_not_authorized","workspace_operation_outcome_unknown"])(
+ "stops automatic workspace retries for %s until the user continues",reason=>{
+  const f=repairFixture();
+  f.call("workspace.read",{}, {reason},"failed");
+  expect(f.snapshot()).toMatchObject({blocked:true,reason:"recovery_not_allowed",attempts:0});
+  f.accept({type:"control.notice",restart_recovery:true});
+  expect(f.snapshot()).toMatchObject({blocked:false});
+ });
+it.each(["workspace_file_not_found","workspace_operation_timeout"])(
+ "keeps bounded workspace correction for %s",reason=>{
+  const f=repairFixture();
+  f.call("workspace.read",{}, {reason},"failed");
+  expect(f.snapshot(1)).toMatchObject({blocked:false});
+  f.call("workspace.read",{}, {reason},"failed");
+  expect(f.snapshot(1)).toMatchObject({blocked:true,reason:"recovery_exhausted"});
+ });
 it("allows distinct evidence for a rejected series proposal without clearing it or charging failed retries",()=>{
  const f=repairFixture(),d=f.reject();
  f.describe("creation.history.read");

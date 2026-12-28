@@ -1,7 +1,8 @@
 import { z } from "zod";
 import {taskAgentFileReferenceSchema,taskMessageImagesSchema} from "./task-file-reference.js";
-import {creationProcessSummarySchema} from "./creation-process-summary.js";
+import {creationProcessSummarySchema, historyReadFailureSchema} from "./creation-process-summary.js";
 import { conversationModelRateLimitSchema } from "./model-rate-limit.js";
+import { workspaceFailureCodeSchema } from "./workspace-failure.js";
 import { creationConversationInterruptionSchema } from "./creation-interruption.js";
 import { collaborationProgressSchema } from "./collaboration-progress.js";
 import { resourceActivityPayloadSchema } from "./resource-activity.js";
@@ -342,6 +343,8 @@ const taskConversationPayloadSchema = z.discriminatedUnion("type", [
     summary:creationProcessSummarySchema.optional(),
     rate_limit: conversationModelRateLimitSchema.optional(),
     interruption: creationConversationInterruptionSchema.optional(),
+    workspace_failure: workspaceFailureCodeSchema.optional(),
+    history_failure: historyReadFailureSchema.optional(),
     collaboration:collaborationProgressSchema.optional(),
   }).strict(),
   z.object({

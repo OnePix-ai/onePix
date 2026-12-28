@@ -2,7 +2,7 @@ import { projectCreationResourceReceipt, projectCreationResourceApplication } fr
 import { createHash } from "node:crypto";
 import { projectCreationJournalPage } from "@onepix/agent-execution";
 import { creationJournalEventSchema, type CreationJournalEventV2, type CreationJournalStore } from "@onepix/agent-contracts";
-import { isCreationResourceMaintenance, taskConversationEventSchema, taskSessionIdSchema, type ConversationModelRateLimit, type CreationConversationInterruption, type TaskConversationEventV1, type TaskSessionId } from "@onepix/domain";
+import { historyReadFailureSchema, workspaceFailureCodeSchema, isCreationResourceMaintenance, taskConversationEventSchema, taskSessionIdSchema, type ConversationModelRateLimit, type CreationConversationInterruption, type TaskConversationEventV1, type TaskSessionId } from "@onepix/domain";
 import type { TaskConversationPage, TaskConversationPageQuery, TaskConversationStore } from "@onepix/application";
 
 type ConversationFailure = Extract<TaskConversationEventV1["payload"], { type: "assistant.failure" }>;
@@ -168,6 +168,16 @@ export function projectCreationConversationEvent(raw: CreationJournalEventV2, re
       ? historicalInterruption ?? {schema_version:1,reason:"execution_interrupted",request_status:"unknown"} : undefined;
   // Internal control text contains authority data and is deliberately not displayed.
   const card = projectCreationJournalPage(event.task_session_id,{items:[event]}, {display_text:text=>text,related_events:relatedEvents}).items[0];
+  // The linked action proves tool identity. Only allowlisted codes may leave the journal.
+  const actionFailure = (payload.type === "action.observation" || payload.type === "action.reconciliation") &&
+    (payload.status === "failed" || payload.status === "unknown") &&
+    card?.kind === "process" && payload.output !== null && typeof payload.output === "object" && !Array.isArray(payload.output)
+      ? { tool: card.summary?.tool, reason: payload.output.reason, status: payload.status } : undefined;
+  const workspaceFailure = actionFailure?.tool?.startsWith("workspace.") &&
+    workspaceFailureCodeSchema.safeParse(actionFailure.reason).data;
+  const historyFailure = actionFailure?.tool === "creation.history.read" && actionFailure.status === "failed" &&
+    (actionFailure.reason === "The encoded data was not valid for encoding utf-8"
+      ? "history_offset_not_utf8_boundary" : historyReadFailureSchema.safeParse(actionFailure.reason).data);
   // History excerpts are private to the requesting turn. Opening the original requires a fresh scope check.
   const credits = payload.type === "user.message" && payload.history_quotes?.map(({excerpt:_excerpt, ...credit}) => credit);
   const visible = resourceActivity ?? (payload.type === "user.message" || payload.type === "recovery.chat.message" ? { type: "user.message", message: payload.text, ...(credits ? {history_quotes:credits} : {}), ...(payload.images?.length ? { images: payload.images } : {}) }
@@ -178,6 +188,8 @@ export function projectCreationConversationEvent(raw: CreationJournalEventV2, re
     : payload.type === "model.failure" && modelFailurePattern.test(payload.message) ? modelFailure(payload)
     : card?.kind === "process" ? {type:"creation.stage",label:card.label,status:card.status,review:card.review !== undefined,
       ...(interruption && {interruption}),
+      ...(workspaceFailure && {workspace_failure:workspaceFailure}),
+      ...(historyFailure && {history_failure:historyFailure}),
       ...(card.summary && {summary:card.summary}), ...(card.collaboration && {collaboration:card.collaboration})}
     : undefined);
   if (!visible) return undefined;

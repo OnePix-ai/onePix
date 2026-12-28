@@ -25,6 +25,8 @@ export function TraceReceipt({ event }: {
   if (event.type === "creation.stage") {
     const { stage, document_revision, summary, collaboration } = event;
     if (event.interruption) failure.interruption = event.interruption;
+    if (event.workspace_failure) failure.workspace_failure = event.workspace_failure;
+    if (event.history_failure) failure.history_failure = event.history_failure;
     if (stage) Object.assign(parameters, { stage, document_revision });
     if (summary) {
       parameters.operation = summary.operation;

@@ -77,7 +77,12 @@ it('reads exact original UTF-8 history pages with source identity and continuati
  expect(first.event.total_bytes).toBe(420);
  expect(first.event.page_digest).toMatch(/^[a-f0-9]{64}$/u);
  expect(event.payload).toMatchObject({text:'保留蓝色外套。'.repeat(20)});
- await expect(read.execute({event_sequence:0,offset:1},context)).rejects.toThrow();
+ const complete=await read.execute({event_sequence:0,limit_bytes:1024},context);
+ expect(complete).not.toHaveProperty('event.next_offset');
+ expect(read.description).toContain('next_offset');
+ await expect(read.execute({event_sequence:0,offset:1},context)).rejects.toThrow('history_offset_not_utf8_boundary');
+ await expect(read.execute({event_sequence:0,offset:64},context)).rejects.toThrow('history_offset_not_utf8_boundary');
+ await expect(read.execute({event_sequence:0,offset:421},context)).rejects.toThrow('history_offset_out_of_range');
 });
 
 it('recovers original stage feedback replies by exact sequence and sequential history reads', async () => {

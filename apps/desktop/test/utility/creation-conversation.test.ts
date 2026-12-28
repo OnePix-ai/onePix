@@ -14,6 +14,31 @@ afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, {
 const task = `task_session_${"a".repeat(26)}`;
 const timestamp = "2026-09-09T00:00:00Z";
 const event = (sequence: number, payload: unknown, at = timestamp) => creationJournalEventSchema.parse({ schema_version: 2, task_session_id: task, event_id: `original:${sequence}`, sequence, timestamp: at, document_revision: 1, stage: "brief", payload });
+it("projects a workspace failure only for the matched workspace action and a public code",()=>{
+ const project=(id:string,reason:string,status="failed")=>{
+  const decision=event(1,{type:"model.decision",continuation_id:"run",request_event_id:"req",decision:{
+   schema_version:2,type:"command",tool:{id,version:"1.0.0"},input:{},assistant_message:"Read"
+  }});
+  const action=event(2,{type:"action.intent",continuation_id:"run",decision_event_id:decision.event_id,operation_id:"op"});
+  const failed=event(3,{type:"action.observation",continuation_id:"run",operation_id:"op",action_event_id:action.event_id,
+   status,output:{reason,details:"PRIVATE_FILE_PATH"}});
+  return projectCreationConversationEvent(failed,undefined,undefined,[action,decision])?.payload;
+ };
+ const reason="workspace_time_binding_mismatch";
+ expect(project("workspace.read",reason)).toMatchObject({type:"creation.stage",workspace_failure:reason});
+ expect(project("workspace.list","workspace_operation_outcome_unknown")).toHaveProperty("workspace_failure","workspace_operation_outcome_unknown");
+ expect(project("workspace.read","PRIVATE_FILE_PATH")).not.toHaveProperty("workspace_failure");
+ expect(project("workspace.read",reason,"succeeded")).not.toHaveProperty("workspace_failure");
+ expect(project("assets.query",reason)).not.toHaveProperty("workspace_failure");
+ for (const code of ["history_offset_not_utf8_boundary","history_offset_out_of_range"]) {
+  expect(project("creation.history.read",code)).toHaveProperty("history_failure",code);
+  expect(project("workspace.read",code)).not.toHaveProperty("history_failure");
+ }
+ const oldDecodeError="The encoded data was not valid for encoding utf-8";
+ expect(project("creation.history.read",oldDecodeError)).toHaveProperty("history_failure","history_offset_not_utf8_boundary");
+ expect(project("assets.query",oldDecodeError)).not.toHaveProperty("history_failure");
+ expect(JSON.stringify(project("workspace.read",reason))).not.toContain("PRIVATE_FILE_PATH");
+});
 it("projects a late idle chat reply under its opening question without starting planning",async()=>{
  const f=await setup(),rows=[event(0,{type:"recovery.chat.message",text:"First question"}),event(1,{type:"recovery.chat.message",text:"Second question"}),
   event(2,{type:"recovery.chat.reply",message_event_id:"original:0",text:"First answer"}),event(3,{type:"recovery.chat.reply",message_event_id:"original:1",text:"Second answer"})];

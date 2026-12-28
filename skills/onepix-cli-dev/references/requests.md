@@ -457,6 +457,12 @@ For videos, `artifacts` and `export` include `media_info` from the verified arti
 
 Read the latest turn in `inspect` before retrying. The desktop and CLI expose the same interruption in `value.conversation[].payload.interruption` and `value.trace.events[].interruption`. The trace also identifies the stage and document revision. A later resume, request or reply can supersede an interruption in the same turn.
 
+For a failed tool, check `value.conversation[].payload.workspace_failure` or `value.trace.events[].workspace_failure`. A model switch retains the original workspace permissions, time limits and spent allowance. A later continuation supersedes a previous recovery warning in the live conversation. The trace retains the original failure.
+
+- For `workspace_time_binding_mismatch` or `workspace_not_authorized`, check the task's original authorization and project access before resuming. Do not automatically repeat the request or grant more access.
+- For `workspace_file_not_found`, verify the relative path. For `workspace_operation_timeout`, check the original read before retrying. For `workspace_operation_outcome_unknown`, reconcile the original operation before any repeat, especially a write.
+- For `creation.history.read`, the same payload and trace locations expose `history_failure`. If the offset falls outside the record or splits a UTF-8 character, return to the last valid page. Use only its `next_offset` on the same record. Stop when there is no next offset.
+
 - `execution_lease_lost` means local execution lost its lock. The optional `lease_reason` and `heartbeat_gap_ms` describe the local guard. Historical `execution_interrupted` records do not establish a lock failure. Neither reason indicates a user cancellation or a provider rejection.
 - `request_status: not_dispatched` applies only to that attempt. The optional `model_id` identifies the bound planning model. Check for queued work or an automatic retry first. If the session remains paused and the user wants to resume, confirm the desired planning model, then use `continue` once on the same task. Preserve the existing operation receipts and task-specific model selections.
 - With `request_status: unknown`, check the original request and tool receipts before another attempt. Do not assume a prior generation is safe to repeat. Never switch providers without the user's authorization.

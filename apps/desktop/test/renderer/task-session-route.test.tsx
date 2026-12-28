@@ -1963,6 +1963,102 @@ describe("TaskSessionRoute", () => {
     expect(generate).not.toHaveBeenCalled();
   });
 
+  function recoveryEvents(task: TaskSessionDetailViewV1) {
+    return (sequence: number, payload: TaskConversationEventV1["payload"]): TaskConversationEventV1 => ({
+      ...task.conversation[0]!, sequence, event_id:`task_session_event_${String(sequence).padStart(26,"0")}`,
+      creation:{stage:"brief",document_revision:14,event_id:`receipt:${sequence}`}, payload,
+    });
+  }
+
+  it.each([
+    ["recovery_not_allowed", "process_unavailable", "请先打开「轨迹」核对原操作", "创作已暂停，请先处理原操作的问题"],
+    ["repeated_success_no_progress", "creation_no_progress", "重复调用虽然成功", "重复操作未推进创作"],
+  ] as const)("shows %s guidance only while the corresponding pause remains current", async (code,notice,guidance,label)=>{
+    const task = detail();
+    const row = recoveryEvents(task);
+    const pause = {type:"system.notice",notice,code} as const;
+    renderRoute(undefined, {...task, conversation: [
+      task.conversation[0]!, row(101,pause),
+      row(102,{type:"creation.stage",status:"running",review:false,label:"Creation continued"}),
+      row(104,pause),
+    ]});
+    const log = await screen.findByRole("log", {}, {timeout:8000});
+    const alert = within(log).getByRole("alert");
+    expect(alert.textContent).toContain(guidance);
+    expect(alert.textContent).toContain(code);
+    expect(log.textContent).not.toContain("上下文或模型处理失败");
+    await userEvent.click(screen.getByRole("button",{name:"轨迹"}));
+    const dialog=within(await screen.findByRole("dialog",{name:"调用轨迹"}));
+    fireEvent.change(dialog.getByRole("searchbox"),{target:{value:code}});
+    expect(dialog.getByRole("region",{name:"记录详情"}).textContent).toContain(label);
+  });
+
+  it.each(["running","resumed","paused-again"] as const)("retires an exhausted recovery notice after Continue in the same turn (%s)",async mode=>{
+    const task = detail();
+    const row = recoveryEvents(task);
+    const paused = {type:"creation.stage",status:"yielded",review:false,label:"Automatic recovery paused after no progress"} as const;
+    const exhausted = {type:"system.notice",notice:"creation_no_progress",code:"recovery_exhausted"} as const;
+    const {send,generate}=renderRoute(undefined,{...task,...(mode==="running" && {phase:"running" as const}), conversation:[
+      task.conversation[0]!,row(881,paused),row(882,exhausted),
+      ...(mode==="running" ? [] : [
+        row(884,{type:"creation.stage",status:"running",review:false,label:"Creation continued"}),
+        row(911,task.conversation[2]!.payload),
+      ]),
+      ...(mode==="paused-again" ? [row(920,paused),row(921,{...exhausted,notice:"process_unavailable"})] : []),
+    ]});
+    const log=await screen.findByRole("log", {}, {timeout:8000});
+    expect(within(log).queryAllByRole("alert")).toHaveLength(mode==="paused-again"?1:0);
+    expect(within(log).queryAllByText("recovery_exhausted")).toHaveLength(mode==="paused-again"?1:0);
+    if(mode==="running") expect(log.textContent).toContain("Agent 正在处理");
+    if(mode==="resumed") expect(log.textContent).toContain("已继续创作");
+    expect(send).not.toHaveBeenCalled();
+    expect(generate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {code:"workspace_time_binding_mismatch",title:"工作区执行时间策略不匹配"},
+    {code:"history_offset_not_utf8_boundary",title:"历史记录的起始位置不在字符边界。请使用上一页返回的下一页位置。"},
+    {code:"history_offset_out_of_range",title:"起始位置超出了历史记录的范围。请使用上一页返回的下一页位置。"},
+    {code:"history_offset_not_utf8_boundary",title:"历史记录的起始位置不在字符边界。请使用上一页返回的下一页位置。",
+      legacyReason:"The encoded data was not valid for encoding utf-8"},
+  ] as const)("shows $code once, preserves its code in Trace and omits the synthetic reply when copying (%#)", async entry=>{
+    const {code,title}=entry;
+    const reason="legacyReason" in entry ? entry.legacyReason : code;
+    const task=detail();
+    const row = recoveryEvents(task);
+    const reply=(text:string)=>({type:"assistant.reply",decision:"continue",message:text,rolling_summary:text,rolling_summary_revision:1} as const);
+    const tool=code==="workspace_time_binding_mismatch" ? "workspace.read" : "creation.history.read";
+    const diagnostic=code==="workspace_time_binding_mismatch" ? {workspace_failure:code} : {history_failure:code};
+    renderRoute(undefined,{...task,conversation:[
+      task.conversation[0]!,
+      row(901,{type:"creation.stage",label:"Action failed",status:"failed",review:false,
+        ...diagnostic,summary:{operation:"command",tool,facts:[{kind:"elapsed_ms",value:41876}]}}),
+      row(902,reply(`Action failed: ${JSON.stringify({reason})}`)),
+      row(911,reply("已取回任务日志。")),
+    ]});
+    const log=await screen.findByRole("log", {}, {timeout:8000});
+    expect(within(log).getAllByText(title)).toHaveLength(1);
+    expect(log.textContent).toContain(tool);
+    expect(log.textContent).not.toContain("Action failed");
+    expect(log.textContent).not.toContain(reason);
+    await userEvent.click(within(log).getByRole("button",{name:"复制回复"}));
+    expect(await navigator.clipboard.readText()).toBe("已取回任务日志。");
+    await userEvent.click(screen.getByRole("button",{name:"轨迹"}));
+    const dialog=within(await screen.findByRole("dialog",{name:"调用轨迹"}));
+    fireEvent.change(dialog.getByRole("searchbox"),{target:{value:code}});
+    expect(dialog.getByRole("region",{name:"记录详情"}).textContent).toContain(title);
+    await userEvent.click(dialog.getByRole("button",{name:"复制轨迹"}));
+    expect(JSON.parse(await navigator.clipboard.readText()).events).toMatchObject([{sequence:901,...diagnostic}]);
+  });
+
+  it("keeps ordinary replies that include diagnostic text without a matching operation",async()=>{
+    const task=detail(),message='Action failed: {"reason":"workspace_operation_outcome_unknown"}';
+    renderRoute(undefined,{...task,conversation:[task.conversation[0]!,{...task.conversation[2]!,payload:{
+      type:"assistant.reply",decision:"continue",message,rolling_summary:message,rolling_summary_revision:1,
+    }}]});
+    expect((await screen.findByRole("log")).textContent).toContain(message);
+  });
+
   it("shows a live planning model rate limit delay outside collapsed work steps",async()=>{
     const task=detail();
     task.phase="running";

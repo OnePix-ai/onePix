@@ -90,6 +90,12 @@ it("inspects the requested page once and projects the retained planning status",
     const recovery = await host.execute({command:"inspect",input:{schema_version:1,task_session_id:task}});
     const notice = {type:"system.notice",notice:"creation_no_progress",code:"recovery_exhausted"};
     expect(recovery.value).toMatchObject({conversation:[{sequence:0},{payload:notice}],trace:{events:[notice]}});
+    const workspaceFailure={...rows[0],payload:{type:"creation.stage",status:"failed",label:"Action failed",review:false,
+      summary:{operation:"command",tool:"workspace.read",facts:[]},workspace_failure:"workspace_time_binding_mismatch"}};
+    get.mockResolvedValueOnce({task_session_id:task,phase:"conversing",agent_attempt_ids:[],runs:[],conversation:[user,workspaceFailure]});
+    const workspace=await host.execute({command:"inspect",input:{schema_version:1,task_session_id:task}});
+    expect(workspace.value).toMatchObject({conversation:[{sequence:0},{payload:{workspace_failure:"workspace_time_binding_mismatch"}}],
+      trace:{events:[{status:"failed",workspace_failure:"workspace_time_binding_mismatch"}]}});
     const interruption={schema_version:1,reason:"execution_lease_lost",model_id:"text-1",lease_reason:"keepalive",
       heartbeat_gap_ms:3000,request_status:"not_dispatched"};
     const interrupted=projectCreationConversationEvent(creationJournalEventSchema.parse({

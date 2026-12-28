@@ -48,6 +48,7 @@ export {
   type TaskOutputPolicy,
   type TaskWorkspaceRecordV1,
 } from "./project-workspace.js";
+export { workspaceFailureCodeSchema, type WorkspaceFailureCode } from "./workspace-failure.js";
 export {
   defaultRenderStyleIntent,
   defaultRenderStyleSpec,
@@ -374,7 +375,7 @@ export {seriesProductionPipelineStages} from "./pipeline.js";
 export { managedReferenceSchema, type ManagedReference } from "./managed-resources.js";
 
 export { resourceActivitySchema, resourceActivityPayloadSchema, type ResourceActivity } from "./resource-activity.js";
-export {creationOperationDispositionSchema,creationProcessSummarySchema,type CreationProcessSummary} from "./creation-process-summary.js";
+export {historyReadFailureSchema,creationOperationDispositionSchema,creationProcessSummarySchema,type CreationProcessSummary} from "./creation-process-summary.js";
 export {
   providerRateLimitDiagnosticV1Schema, type ProviderRateLimitDiagnosticV1,
   creationModelRateLimitSchema, type CreationModelRateLimit, type ConversationModelRateLimit,
