@@ -39,6 +39,37 @@ it.each(["disabled","failed","denied"] as const)("settles a refused tool proposa
   expect(events.some(event=>event.payload.type==="action.intent" || event.payload.type==="model.unknown")).toBe(false);
   expect((await s.journal.readHead(id))?.continuation?.status).toBe("yielded");
 });
+it.each([false,true])("pauses on a lost execution lease before dispatch and resumes only the matching message (grant=%s)", async activated => {
+  const s = await setup([reply()]);
+  const loss = Error("local execution lost");
+  const interruption = {schema_version:1,reason:"execution_lease_lost",request_status:"not_dispatched",
+    model_id:"first-model",lease_reason:"keepalive",heartbeat_gap_ms:6500} as const;
+  const runner = new runnerModule.CreationRunner({...s.dependencies,
+    executionInterruption: (reason: unknown) => reason === loss ? interruption : undefined});
+  const grant = {event_id:"retry-message",type:"user.message",text:"Continue"} as const;
+  await runner.message({task_session_id:id,event_id:grant.event_id,text:grant.text});
+  if (activated) {
+    const state=(await s.sessions.get(id))!;
+    const head=(await s.journal.readHead(id))!;
+    await s.journal.append(creationJournalEventSchema.parse({
+      schema_version:2,task_session_id:id,sequence:head.event_count,timestamp:clock.now().toISOString(),
+      event_id:"control_"+createHash("sha256").update(canonicalCreationValue("intent_"+grant.event_id)).digest("hex"),
+      stage:state.session.current_stage,document_revision:state.document.revision,
+      payload:{type:"control.notice",text:"Creation intent grant: "+grant.event_id+" "+"c".repeat(64)},
+    }),head.revision);
+  }
+  const input = { task_session_id:id, continuation_id:"run_1", model_call_limit:10,tool_call_limit:10,
+    context_retry:grant,signal:new AbortController().signal };
+  expect(await runner.run({...input,signal:AbortSignal.abort(loss)})).toMatchObject({status:"blocked",reason:"execution_lease_lost"});
+  expect(s.turns).toHaveLength(0);
+  const events: import("@onepix/agent-contracts").CreationJournalEventV2[] = [];
+  await s.journal.visit(id, event=>events.push(event));
+  expect(events.at(-1)?.payload).toMatchObject({type:"continuation.yield",interruption});
+  expect(await runner.run({...input,context_retry:{...grant,event_id:"other"}})).toMatchObject({reason:"continuation_finished"});
+  expect(await runner.run(input)).toMatchObject({status:"yielded",reason:"reply"});
+  expect(s.turns).toHaveLength(1);
+});
+
 it("settles a host-proven unsent model request without poisoning it as an unknown result", async () => {
   const s = await setup([async () => { throw new CreationModelNotDispatchedError(); }, reply()]);
   const runner = new runnerModule.CreationRunner({...s.dependencies, executionTimePolicy:{schema_version:1,max_active_ms:10000,max_dispatch_ms:5000}});

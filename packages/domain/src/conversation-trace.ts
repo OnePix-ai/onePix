@@ -3,6 +3,7 @@ import type { TaskResourceUsageV1 } from "./task-resource-usage.js";
 import { collaborationIndex, collaborationReceiptSchema, effectiveCollaborationStatus } from "./collaboration-progress.js";
 import { creationProcessSummarySchema } from "./creation-process-summary.js";
 import { conversationModelRateLimitSchema } from "./model-rate-limit.js";
+import { creationConversationInterruptionSchema } from "./creation-interruption.js";
 
 type Event = TaskConversationEventV1;
 type Page = {
@@ -17,7 +18,7 @@ const labels = new Set([
   "Action started", "Action completed", "Action failed", "Action result unknown", "Action running",
   "Model request started", "Model request failed", "Model result unknown", "Model request retried",
   "Model response received", "Context compaction started", "Context compaction completed", "Context compaction failed",
-  "Creation continued", "Creation cancelled", "Creation paused", "Creation failed", "Creation finished",
+  "Creation continued", "Creation cancelled", "Creation interrupted", "Creation paused", "Creation failed", "Creation finished",
   "Review submitted", "Collaboration progress", "Automatic recovery paused after no progress",
   "Creation paused: repeated successful operations made no work progress",
   "Creation paused: original operation requires attention",
@@ -41,7 +42,9 @@ function receipt(event: Event, turn: number, requestNumber: number | undefined) 
       // Reproject even structurally typed input. Never pass a producer's object
       // through to inspect or the clipboard with additional, unvalidated keys.
       const summary = payload.summary && publicSummary.safeParse(payload.summary);
+      const interruption = payload.interruption && creationConversationInterruptionSchema.safeParse(payload.interruption).data;
       return {...base, ...diagnostic, type:payload.type, status:payload.status,
+        ...(interruption && {interruption}),
         ...(payload.collaboration && {collaboration:collaborationReceiptSchema.parse(payload.collaboration)}),
         ...(labels.has(payload.label) && {label:payload.label}), ...(summary?.success && {summary:summary.data})};
     }
@@ -108,6 +111,7 @@ export function conversationTrace(page:Page, selectedRun?:{task_id:string; usage
     }
     const owner = creation?.request_event_id ? requests.get(creation.request_event_id) : undefined;
     let number = creation?.request_event_id ? owner?.number : requestNumber;
+    if (payload.type === "creation.stage" && payload.interruption) number = undefined;
     if (payload.type === "creation.stage" && payload.collaboration && creation?.action_event_id) {
       const progress = payload.collaboration;
       const role = [creation.action_event_id,creation.stage,creation.document_revision,progress.role];

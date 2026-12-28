@@ -709,6 +709,8 @@ export function AgentTaskConversation({
             return !summarized.has(group?.current.event_id ?? item.event_id) && (!group || group.first.event_id === item.event_id);
           });
           const tail = turn.items.at(-1);
+          const allowRecoveryPrompt = latest && !active && detail.conversation_next_cursor === undefined &&
+            !seriesQueue.some(message => message.status === "queued");
           const activeStep = latest && active && tail?.payload.type === "creation.stage" && tail.payload.status === "running"
             ? tail.event_id : undefined;
           const showAssistant = visibleItems.some(item=>item.payload.type==="creation.stage" || item.payload.type==="resource.activity") || turn.activities.length > 0 || turn.reply !== undefined ||
@@ -724,7 +726,9 @@ export function AgentTaskConversation({
                   </small>)}
                   {turn.user.images?.length?<SentMessageImages items={turn.user.images} session={detail.task_session_id} project={api.project}/>:null}</Chat.User>
                 <ConversationSentTime timestamp={turn.user.timestamp}/>
-                {queuedMessage && queuedMessage.status !== "queued" && <SeriesQueueStatus status={queuedMessage.status} />}
+                {queuedMessage && queuedMessage.status !== "queued" &&
+                  !(queuedMessage.status === "failed" && visibleItems.some(item=>item.payload.type==="creation.stage" && item.payload.interruption)) &&
+                  <SeriesQueueStatus status={queuedMessage.status} />}
               </article>}
               {!showAssistant ? null : (
                 <article className="agent-message agent-message--assistant">
@@ -762,7 +766,8 @@ export function AgentTaskConversation({
                       if(payload.type==="creation.stage") {
                         // The host confirmed that this exact composition stopped after its last journal checkpoint.
                         const interrupted = item.event_id === interruptedId;
-                        return <CreationStageCard key={first.event_id} attempts={group?.events} payload={interrupted ? {...payload, status:"yielded", label:"Creation paused"} : payload} stage={item.creation?.stage} revision={item.creation?.document_revision} historical={activeStep!==item.event_id} partialSeriesAudio={item.event_id===partialSeriesCompletion}/>;
+                        const historical = payload.interruption ? !allowRecoveryPrompt || tail?.event_id!==item.event_id : activeStep!==item.event_id;
+                        return <CreationStageCard key={first.event_id} attempts={group?.events} payload={interrupted ? {...payload, status:"yielded", label:"Creation paused"} : payload} stage={item.creation?.stage} revision={item.creation?.document_revision} historical={historical} partialSeriesAudio={item.event_id===partialSeriesCompletion}/>;
                       }
                       if(item.creation&&payload.type==="process.activity")return <TurnProcessDisclosure key={item.event_id} activities={[{kind:payload.kind,status:payload.status,itemCount:payload.item_count}]} live={latest&&active}/>;
                       return null;
@@ -777,10 +782,10 @@ export function AgentTaskConversation({
                         )}
                       </div>
                     )}
-                    {turn.failure === undefined ? null : <TurnFailure failure={turn.failure} />}
+                    {turn.failure === undefined ? null : <TurnFailure failure={turn.failure} allowRecoveryPrompt={allowRecoveryPrompt} />}
                     {otherNotices.map((notice, noticeIndex) => notice.rate_limit ? (
                       <RateLimitPause key={`${notice.notice}:${String(noticeIndex)}`} limit={notice.rate_limit}
-                        compaction={notice.code==="context_compaction_failed"} />
+                        compaction={notice.code==="context_compaction_failed"} allowRecoveryPrompt={allowRecoveryPrompt} />
                     ) : (
                       <p key={`${notice.notice}:${String(noticeIndex)}`} role="alert">
                         {notice.code === "recovery_exhausted" &&
@@ -1004,7 +1009,7 @@ function TurnProcessDisclosure({
 function summarizedPauseSteps(items:readonly TaskConversationEventV1[]) {
   const steps = new Set<string>();
   for (const [index,item] of items.entries()) {
-    if (item.payload.type !== "creation.stage" || item.payload.status !== "yielded") continue;
+    if (item.payload.type !== "creation.stage" || item.payload.status !== "yielded" || item.payload.interruption) continue;
     const before = items[index-1], after = items[index+1]?.payload;
     if (before?.payload.type === "assistant.failure" && before.payload.rate_limit) steps.add(item.event_id);
     if (after?.type !== "system.notice" || !after.rate_limit) continue;
@@ -1015,19 +1020,19 @@ function summarizedPauseSteps(items:readonly TaskConversationEventV1[]) {
   return steps;
 }
 
-function RateLimitPause({limit,compaction}: {limit:ConversationModelRateLimit;compaction?:boolean}): React.JSX.Element {
+function RateLimitPause({limit,compaction,allowRecoveryPrompt}: {limit:ConversationModelRateLimit;compaction?:boolean;allowRecoveryPrompt:boolean}): React.JSX.Element {
   const {t,locale} = useI18n();
   const {title,details,action} = formatModelRateLimit(limit,t,locale,compaction);
-  return <div className="task-session-turn-failure" role="alert">
+  return <div className="task-session-turn-failure" role={allowRecoveryPrompt ? "alert" : undefined}>
     <strong>{title}</strong>
     {details && <p>{details}</p>}
-    <p>{action}</p>
+    {allowRecoveryPrompt && <p>{action}</p>}
   </div>;
 }
 
-function TurnFailure({ failure }: { readonly failure: TaskConversationFailure }): React.JSX.Element {
+function TurnFailure({ failure, allowRecoveryPrompt }: { readonly failure: TaskConversationFailure; readonly allowRecoveryPrompt:boolean }): React.JSX.Element {
   const { t } = useI18n();
-  if (failure.rate_limit) return <RateLimitPause limit={failure.rate_limit} />;
+  if (failure.rate_limit) return <RateLimitPause limit={failure.rate_limit} allowRecoveryPrompt={allowRecoveryPrompt} />;
   const label = formatTaskConversationFailure(failure, t);
   return (
     <div className="task-session-turn-failure" role="alert">

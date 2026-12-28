@@ -35,6 +35,8 @@ import { creationModelIdentitySchema, type CreationModelLease, type CreationMode
 import { createHash } from "node:crypto";
 import { createCreationContextCommandDefinitions, CreationRunner, AgentCommandRegistry, agentTaskSchema, agentApprovalGrantSchema, agentAutonomyPolicySchema, agentCommandRequestSchema, type CreationRunnerDependencies, type AgentCommandDefinition, type AgentCommandRunContext, type CreationRunInput, type AgentCommandExecutionContext } from "@onepix/agent-execution";
 import { CreationModelNotDispatchedError, CreationSessionError, canonicalCreationValue, snapshotResourceOwnerInput, type ResourceAccessContext, type CreationStateV2 } from "@onepix/application";
+import { creationExecutionInterruptionSchema, type CreationExecutionInterruption } from "@onepix/domain";
+import type { AgentModelOverrides } from "@onepix/agent-contracts";
 import { NativeFsGuardClientError } from "../../native-fs-guard/client.js";
 import { freezeResearchAuthorization } from "@onepix/contracts/settings";
 import { isCollaborationAddress, creationDirection, currentTaskComposition,creatorResearchActionTimeoutMs, isConversationRecoveryRequest, resourceRevisionRefSchema, sameResourceRevision, type ResourceScope, type ResourceChangesPage, type ArtifactRef, type TaskSessionId } from "@onepix/domain";
@@ -119,7 +121,40 @@ function delegatedExecutionInput(
   return inputRevision <= state.document.revision ? {inputRevision} : undefined;
 }
 
+/** Inspect the same effective planning selection as a new turn, without opening a model request. */
+export function creationModelChangeCheck(
+  root: string,
+  resolve: (overrides?: AgentModelOverrides) => Promise<Pick<CreationModelIdentityV1["selection"],"model_id"|"profile_id"|"provider_id"> | undefined>,
+) {
+  const pins = new FileCreationModelPinStore({root, modelSchema:creationModelIdentitySchema});
+  return async ({model_overrides, ...binding}: {
+    task_session_id:TaskSessionId; continuation_id:string; original_owner_digest:string; model_overrides?:AgentModelOverrides;
+  }) => {
+    const pin = await pins.get(binding);
+    if (!pin) return false;
+    const selected = await resolve(model_overrides);
+    const original = pin.model.selection;
+    // An unavailable selection must pass fresh validation, never revive a disabled provider.
+    return !selected || selected.profile_id !== original.profile_id || selected.provider_id !== original.provider_id ||
+      selected.model_id !== original.model_id;
+  };
+}
+
+export function executionInterruption(reason:unknown, modelId?:string): CreationExecutionInterruption | undefined {
+  if (!(reason instanceof NativeFsGuardClientError) || reason.code !== "NATIVE_FS_GUARD_EXECUTION_LOST") return;
+  const loss = reason.loss;
+  const model = creationExecutionInterruptionSchema.shape.model_id.safeParse(modelId);
+  const leaseReason = loss?.reason === "helper_exit" ? "process_exit" :
+    loss?.reason === "keepalive" || loss?.reason === "unexpected_output" ? loss.reason : "other";
+  return {
+    schema_version:1, reason:"execution_lease_lost", request_status:"not_dispatched", lease_reason:leaseReason,
+    ...(loss ? {heartbeat_gap_ms: Math.min(86_400_000, loss.heartbeat_gap_ms)} : {}),
+    ...(model.success && model.data ? {model_id:model.data} : {}),
+  };
+}
+
 export class DesktopCreationRunnerFactory {
+  readonly executionInterruption = executionInterruption;
   readonly dependencies: DesktopCreationRunnerFactoryDependencies;
   constructor(dependencies: DesktopCreationRunnerFactoryDependencies) {
     this.dependencies = dependencies;
@@ -633,6 +668,7 @@ export class DesktopCreationRunnerFactory {
         drive: flow => driveConversation(flow, model.identity.selection.model_id, review),
         recordFailure:(error,stage,signals)=>this.recordFailure(error,id,stage??"run",signals,typeof error==="object"&&error!==null?modelFailures.get(error):undefined),
         lookupCancelledAction:(action,decision,signal)=>lookupCancelledResearchAction(entry.dependencies.cancelledResearchLookup,action,decision,signal),
+        executionInterruption: reason => executionInterruption(reason,model.identity.selection.model_id),
         conversationModelDigest:digest(model.identity),
         maxNoProgressRetries:original.budget.max_no_progress_retries??2,
         rateLimitPolicy:productionRateLimitPolicy,

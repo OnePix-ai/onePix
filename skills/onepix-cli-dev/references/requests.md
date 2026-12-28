@@ -455,6 +455,12 @@ For videos, `artifacts` and `export` include `media_info` from the verified arti
 
 ### Recover an Agent operation
 
+Read the latest turn in `inspect` before retrying. The desktop and CLI expose the same interruption in `value.conversation[].payload.interruption` and `value.trace.events[].interruption`. The trace also identifies the stage and document revision. A later resume, request or reply can supersede an interruption in the same turn.
+
+- `execution_lease_lost` means local execution lost its lock. The optional `lease_reason` and `heartbeat_gap_ms` describe the local guard. Historical `execution_interrupted` records do not establish a lock failure. Neither reason indicates a user cancellation or a provider rejection.
+- `request_status: not_dispatched` applies only to that attempt. The optional `model_id` identifies the bound planning model. Check for queued work or an automatic retry first. If the session remains paused and the user wants to resume, confirm the desired planning model, then use `continue` once on the same task. Preserve the existing operation receipts and task-specific model selections.
+- With `request_status: unknown`, check the original request and tool receipts before another attempt. Do not assume a prior generation is safe to repeat. Never switch providers without the user's authorization.
+
 For a model rate limit, check the latest event in the same turn and inspect the original operation before sending anything else.
 
 - With `outcome: retrying`, the host has scheduled another attempt. Wait until `retry_at` and refresh `inspect`. Do not run a second retry loop. Each actual call consumes the existing allowance. The host honors provider delays and caps automatic retries at two, or one for inputs estimated at 128,000 tokens or more. Smaller task or route limits still apply.

@@ -1193,6 +1193,61 @@ describe("project mutation lease authority", () => {
     }
   });
 
+  it.each(["execution", "mutation"] as const)("bounds %s heartbeat delays independently during long session refreshes", async kind => {
+    const child = new ObservableLeaseChild({ missingAcknowledgment: true });
+    testSpawn.factory = () => child as unknown as ChildProcessWithoutNullStreams;
+    const target = await client();
+    const lease = kind === "execution"
+      ? await target.acquireExecutionLease(`task_session_${"j".repeat(26)}`)
+      : await target.acquireLease({ projectId: "project-a" });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const result = lease.verifyActive().then(() => "verified", () => "lost");
+      await vi.advanceTimersByTimeAsync(6_000);
+      if (kind === "mutation") {
+        expect(lease.signal.aborted).toBe(true);
+        expect(await result).toBe("lost");
+        return;
+      }
+      expect(lease.signal.aborted).toBe(false);
+      child.stdout.write(JSON.stringify({ type: "lease-alive", frame_sequence: 2 }) + "\n");
+      expect(await result).toBe("verified");
+      const missing = lease.verifyActive().then(() => "verified", () => "lost");
+      await vi.advanceTimersByTimeAsync(10_001);
+      expect(lease.signal.reason).toMatchObject({
+        code: "NATIVE_FS_GUARD_EXECUTION_LOST",
+        loss: { reason: "keepalive", keepalive_phase: "ack", heartbeat_gap_ms: expect.any(Number) },
+      });
+      expect(await missing).toBe("lost");
+    } finally {
+      vi.useRealTimers();
+      child.forceExit();
+      await lease.release().catch(() => undefined);
+    }
+  });
+
+  it("does not revive an execution lease with an overdue buffered heartbeat", async () => {
+    const child = new ObservableLeaseChild();
+    testSpawn.factory = () => child as unknown as ChildProcessWithoutNullStreams;
+    const lease = await (await client()).acquireExecutionLease(`task_session_${"m".repeat(26)}`);
+    const now = performance.now.bind(performance);
+    let gap = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now() + gap);
+    // The reply is already buffered, but the event loop resumes after native expiry.
+    child.stdin.once("data", () => { gap = 10_001; });
+    try {
+      await expect(lease.verifyActive()).rejects.toMatchObject({ code: "NATIVE_FS_GUARD_FAILED" });
+      expect(lease.signal.reason).toMatchObject({
+        code: "NATIVE_FS_GUARD_EXECUTION_LOST",
+        loss: { reason: "keepalive", keepalive_phase: "ack" },
+      });
+      expect((lease.signal.reason as NativeFsGuardClientError).loss?.heartbeat_gap_ms).toBeGreaterThanOrEqual(10_000);
+    } finally {
+      clock.mockRestore();
+      await lease.release().catch(() => undefined);
+    }
+  });
+
   it.each(["TIMEOUT", "IDENTITY_CHANGED"])("retains bounded native execution loss evidence for %s without accepting its terminal", async nativeFailure => {
     testSpawn.factory=()=>new ObservableLeaseChild({nativeFailure}) as unknown as ChildProcessWithoutNullStreams;
     const target=await client(),lease=await target.acquireExecutionLease(`task_session_${"a".repeat(26)}`);

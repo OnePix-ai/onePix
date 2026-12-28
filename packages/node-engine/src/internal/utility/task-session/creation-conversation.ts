@@ -2,7 +2,7 @@ import { projectCreationResourceReceipt, projectCreationResourceApplication } fr
 import { createHash } from "node:crypto";
 import { projectCreationJournalPage } from "@onepix/agent-execution";
 import { creationJournalEventSchema, type CreationJournalEventV2, type CreationJournalStore } from "@onepix/agent-contracts";
-import { isCreationResourceMaintenance, taskConversationEventSchema, taskSessionIdSchema, type ConversationModelRateLimit, type TaskConversationEventV1, type TaskSessionId } from "@onepix/domain";
+import { isCreationResourceMaintenance, taskConversationEventSchema, taskSessionIdSchema, type ConversationModelRateLimit, type CreationConversationInterruption, type TaskConversationEventV1, type TaskSessionId } from "@onepix/domain";
 import type { TaskConversationPage, TaskConversationPageQuery, TaskConversationStore } from "@onepix/application";
 
 type ConversationFailure = Extract<TaskConversationEventV1["payload"], { type: "assistant.failure" }>;
@@ -98,6 +98,29 @@ function createRateLimitProjection() {
   };
 }
 
+/** Older hosts recorded an aborted signal as cancelled. Only an adjacent
+ * start or resume proves that no request started on that attempt. A prior quota
+ * receipt can identify the bound model, but only within the same run. */
+function historicalInterruptionProjection() {
+  let opening: {sequence:number; run:string} | undefined;
+  let pinned: {run:string; model_id:string} | undefined;
+  return (event: CreationJournalEventV2): CreationConversationInterruption | undefined => {
+    const p = event.payload, previous = opening;
+    opening = p.type === "continuation.start" || p.type === "continuation.resume"
+      ? {sequence:event.sequence, run:p.continuation_id} : undefined;
+    if (p.type === "continuation.start") pinned = undefined;
+    if ((p.type === "model.failure" || p.type === "model.retry") && !p.conversation_id && p.rate_limit?.model_id) {
+      pinned = {run:p.continuation_id, model_id:p.rate_limit.model_id};
+    }
+    if (p.type !== "continuation.cancel" || p.reason !== "cancelled") return;
+    return {
+      schema_version:1, reason:"execution_interrupted",
+      request_status:previous?.run === p.continuation_id && previous.sequence + 1 === event.sequence ? "not_dispatched" : "unknown",
+      ...(pinned?.run === p.continuation_id && {model_id:pinned.model_id}),
+    };
+  };
+}
+
 export function isCreationConversationEvent(event: CreationJournalEventV2): boolean {
   const p=event.payload;
   if ((p.type==="model.request" || p.type==="model.decision") && p.host_decision) return false;
@@ -138,8 +161,11 @@ export function currentCreationPlanningReply(events: readonly CreationJournalEve
 }
 
 /** Shared by page presentation and original-message evidence; internal notices are not user messages. */
-export function projectCreationConversationEvent(raw: CreationJournalEventV2, resourceActivity?: Extract<TaskConversationEventV1["payload"], { type: "resource.activity" }>, originalDecision?: CreationJournalEventV2, relatedEvents:readonly CreationJournalEventV2[]=[], rateLimit?: ConversationModelRateLimit): TaskConversationEventV1 | undefined {
+export function projectCreationConversationEvent(raw: CreationJournalEventV2, resourceActivity?: Extract<TaskConversationEventV1["payload"], { type: "resource.activity" }>, originalDecision?: CreationJournalEventV2, relatedEvents:readonly CreationJournalEventV2[]=[], rateLimit?: ConversationModelRateLimit, historicalInterruption?: CreationConversationInterruption): TaskConversationEventV1 | undefined {
   const event = creationJournalEventSchema.parse(raw), payload = event.payload;
+  const interruption = payload.type === "continuation.yield" ? payload.interruption
+    : payload.type === "continuation.cancel" && payload.reason === "cancelled"
+      ? historicalInterruption ?? {schema_version:1,reason:"execution_interrupted",request_status:"unknown"} : undefined;
   // Internal control text contains authority data and is deliberately not displayed.
   const card = projectCreationJournalPage(event.task_session_id,{items:[event]}, {display_text:text=>text,related_events:relatedEvents}).items[0];
   // History excerpts are private to the requesting turn. Opening the original requires a fresh scope check.
@@ -151,6 +177,7 @@ export function projectCreationConversationEvent(raw: CreationJournalEventV2, re
     : payload.type === "control.notice" ? capabilityNotice(payload.text)
     : payload.type === "model.failure" && modelFailurePattern.test(payload.message) ? modelFailure(payload)
     : card?.kind === "process" ? {type:"creation.stage",label:card.label,status:card.status,review:card.review !== undefined,
+      ...(interruption && {interruption}),
       ...(card.summary && {summary:card.summary}), ...(card.collaboration && {collaboration:card.collaboration})}
     : undefined);
   if (!visible) return undefined;
@@ -177,6 +204,7 @@ export function createConversationProjection(
 ) {
   const decisions = new Map<string, CreationJournalEventV2>(), requests = new Map<string, CreationJournalEventV2>();
   const projectRateLimit = createRateLimitProjection();
+  const projectInterruption = historicalInterruptionProjection();
   // The journal permits one outstanding action in each lane. Pin its original
   // decision even if many nested requests arrive before its receipt.
   const actions = new Map<"outer" | "nested", { action: CreationJournalEventV2; decision: CreationJournalEventV2 | undefined }>();
@@ -187,6 +215,7 @@ export function createConversationProjection(
     }
     const p = event.payload;
     const rateLimit = projectRateLimit(event);
+    const interruption = projectInterruption(event);
     const lane = "conversation_id" in p && p.conversation_id !== undefined ? "nested" : "outer";
     if (p.type === "model.decision") decisions.set(event.event_id, event);
     if (p.type === "action.intent") actions.set(lane,{action:event,decision:decisions.get(p.decision_event_id)});
@@ -212,7 +241,7 @@ export function createConversationProjection(
       const activity = mode === "live" ? undefined :
         projectCreationResourceReceipt(event, action, decision) ?? projectCreationResourceApplication(event, action, decision);
       return projectCreationConversationEvent(event, activity, replyDecision,
-        [decision,action,request].filter((item):item is CreationJournalEventV2=>item!==undefined), rateLimit);
+        [decision,action,request].filter((item):item is CreationJournalEventV2=>item!==undefined), rateLimit, interruption);
     };
     if (!defer) return decode();
     defer(decode);

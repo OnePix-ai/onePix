@@ -90,6 +90,8 @@ export interface CreationRunnerDependencies {
   activeTimeClock?:{now():number};
   /** Actual pinned model identity supplied by the host; required for conversation authority. */
   conversationModelDigest?: string;
+  /** A host proof of lost execution ownership, distinct from explicit cancellation. */
+  executionInterruption?(reason: unknown): import("@onepix/domain").CreationExecutionInterruption | undefined;
   sessions: CreationSessionService; operations: CreationOperationService; journal: CreationJournalStore;
   registry: AgentCommandRegistry; decisions: CreationDecisionPort;
   authorization: { resolve(state: CreationStateV2, signal: AbortSignal,
@@ -782,19 +784,35 @@ export class CreationRunner {
         if (state.session.phase !== "working") return { status: state.session.phase, reason: state.session.phase };
         if(head?.continuation?.continuation_id===input.continuation_id) {
           if(head.continuation.status!=="yielded")return {status:"yielded",reason:"continuation_finished"};
-          let yielded:Event|undefined,latestIntent=-1,latestUserId:string|undefined,planningObservation:Event|undefined;
-          await scan(this.#d.journal,id,event=>{const p=event.payload;if(p.type==="continuation.yield"&&p.continuation_id===input.continuation_id)yielded=event;if(p.type==="user.message"||p.type==="control.notice")latestIntent=event.sequence;if(p.type==="user.message"){latestUserId=event.event_id;planningObservation=undefined;}if((p.type==="planning.observation"||p.type==="planning.preflight"&&p.work_id===state.document.id)&&p.user_message_event_id===latestUserId)planningObservation=event;});
+          let yielded:Event|undefined, latestIntent=-1, latestUserId:string|undefined, planningObservation:Event|undefined;
+          let retryEvent:Event|undefined, activation:Event|undefined;
+          const grant=input.context_retry;
+          await scan(this.#d.journal,id,event=>{
+            const p=event.payload;
+            if(p.type==="continuation.yield"&&p.continuation_id===input.continuation_id)yielded=event;
+            if(p.type==="user.message"||p.type==="control.notice"){
+              latestIntent=event.sequence;
+              if(grant && event.event_id===grant.event_id && p.type===grant.type && p.text===grant.text)retryEvent=event;
+              // Activation is a receipt for the preceding message, not a second human instruction.
+              if(p.type==="control.notice" && retryEvent?.payload.type==="user.message" &&
+                  event.sequence===retryEvent.sequence+1 && /^Creation intent grant: ([a-zA-Z0-9_-]+) [a-f0-9]{64}$/u.exec(p.text)?.[1]===retryEvent.event_id)
+                activation=event;
+            }
+            if(p.type==="user.message"){latestUserId=event.event_id;planningObservation=undefined;}
+            if((p.type==="planning.observation"||p.type==="planning.preflight"&&p.work_id===state.document.id)&&p.user_message_event_id===latestUserId)planningObservation=event;
+          });
           const confirmed=yielded&&state.session.current_stage!==yielded.stage&&state.session.confirmations.some(item=>item.stage===yielded!.stage&&item.document_revision===yielded!.document_revision);
           const planningRecovery=yielded&&planningObservation&&planningObservation.sequence>yielded.sequence&&planningObservation.document_revision===state.document.revision&&planningObservation.stage===state.session.current_stage&&state.session.execution_policy.mode==="plan_review"&&state.session.execution_policy.approved_plan_revision===null;
-          const grant=input.context_retry;
-          const unsent=yielded?.payload.type==="continuation.yield" && yielded.payload.reason==="model_not_dispatched" ? yielded : undefined;
+          const unsent=yielded?.payload.type==="continuation.yield" && (yielded.payload.reason==="model_not_dispatched" ||
+            (grant && yielded.payload.interruption?.request_status==="not_dispatched")) ? yielded : undefined;
           // The same host continuation can reacquire its proven-unsent call within its original quota.
           // A newly approved pipeline owns subsequent progress even when the old sender retries.
           const retryUnsent=unsent && latestIntent<unsent.sequence && unsent.stage===state.session.current_stage &&
             unsent.document_revision===state.document.revision && !state.session.pending_review &&
             !(state.session.execution_policy.mode==="plan_review" && state.session.execution_policy.approved_plan_revision!==null) &&
-            (!grant || !!await findEvent(this.#d.journal,id,e=>e.sequence===latestIntent && e.event_id===grant.event_id &&
-              e.payload.type===grant.type && e.payload.text===grant.text && e.stage===unsent.stage && e.document_revision===unsent.document_revision));
+            (!grant || retryEvent && retryEvent.stage===unsent.stage && retryEvent.document_revision===unsent.document_revision &&
+              (retryEvent.sequence===latestIntent || activation?.sequence===latestIntent &&
+                activation.event_id==="control_"+await digest("intent_"+grant.event_id)));
           if(!yielded||latestIntent<=yielded.sequence&&!confirmed&&!planningRecovery&&!retryUnsent){
             if(yielded?.payload.type==="continuation.yield"&&["context_compaction_unknown","context_compaction_failed","provider_context_limit","context_limit"].includes(yielded.payload.reason))return {status:"blocked",reason:yielded.payload.reason};
             return {status:"yielded",reason:"continuation_finished"};
@@ -804,6 +822,8 @@ export class CreationRunner {
         } else
         await this.append(id, { type: "continuation.start", continuation_id: input.continuation_id, model_call_limit: input.model_call_limit, tool_call_limit: input.tool_call_limit, ...(this.#d.executionTimePolicy?{active_time_policy:this.#d.executionTimePolicy}:{}) });
       }
+      // Only the first pass is guaranteed to precede any dispatch by this invocation.
+      let beforeFirstStep = true;
       let waitedForRetry: number | undefined;
       for (;;) {
         head = await this.#d.journal.readHead(id); state = await this.state(id);
@@ -818,8 +838,19 @@ export class CreationRunner {
             // Keep the journal cursor: cancellation cannot erase a mutation's unknown receipt.
             return { status: "cancelled", reason: "reconciliation_pending" };
           }
+          const loss = this.#d.executionInterruption?.(input.signal.reason);
+          if (loss && !conversationId && !lane.active_request && !lane.active_decision && !lane.active_compaction &&
+              !c.unknown_compaction && !c.phase_feedback && !c.execution_time?.reservations.some(r => r.retained)) {
+            const retry = beforeFirstStep && loss.request_status === "not_dispatched";
+            const interruption = retry ? loss : {...loss, request_status:"unknown" as const};
+            await append(id, {type:"continuation.yield", ...run, reason:loss.reason, interruption});
+            return retry ? {status:"blocked", reason:loss.reason, cause:new CreationModelNotDispatchedError()}
+              : {status:"yielded", reason:loss.reason};
+          }
+          if (loss) return {status:"blocked", reason:"reconciliation_pending"};
           if(!conversationId)await append(id, { type: "continuation.cancel", ...run, reason: "cancelled" }); return { status: "cancelled", reason: "cancelled" };
         }
+        beforeFirstStep = false;
         if(lane.active_compaction)return {status:"blocked",reason:"context_compaction_unknown"};
         if (lane.active_request) return { status: "unknown", reason: "model_reply_unknown" };
         if(conversationId&&c.conversation?.response?.type==="revise_document"&&c.conversation.revision_receipt!==undefined&&await this.ownsConversationRevision(state,c.conversation)){

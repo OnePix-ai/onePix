@@ -2,6 +2,23 @@ import { expect, it } from "vitest";
 import { isCollaborationAddress, collaborationIndex, conversationTrace, taskConversationEventSchema, type CollaborationProgress, type TaskConversationEventV1 } from "../src/index.js";
 
 const session = "task_session_" + "s".repeat(26);
+it("exports only bounded interruption evidence without attributing an unsent turn to a provider call",()=>{
+  const interruption={schema_version:1,reason:"execution_lease_lost",request_status:"not_dispatched",
+    model_id:"provider/text-v1",lease_reason:"keepalive",heartbeat_gap_ms:2400} as const;
+  const paused=event(2,{type:"creation.stage",label:"Creation interrupted",status:"yielded",review:false,interruption});
+  expect(taskConversationEventSchema.parse(paused).payload).toMatchObject({interruption});
+  const trace=conversationTrace({task_session_id:session,conversation:[
+    event(1,{type:"creation.stage",label:"Model request started",status:"running",review:false}),paused,
+  ]});
+  expect(trace.events.at(-1)).toMatchObject({type:"creation.stage",label:"Creation interrupted",interruption});
+  expect(trace.events.at(-1)).not.toHaveProperty("request_number");
+  for(const patch of [{model_id:"sk-private-key"},{heartbeat_gap_ms:-1},{heartbeat_gap_ms:86400001},
+    {request_status:"private"},{lease_reason:"private"},{raw:"private"}]){
+    const unsafe={...paused,payload:{...paused.payload,interruption:{...interruption,...patch}}} as TaskConversationEventV1;
+    expect(taskConversationEventSchema.safeParse(unsafe).success).toBe(false);
+    expect(conversationTrace({task_session_id:session,conversation:[unsafe]}).events[0]).not.toHaveProperty("interruption");
+  }
+});
 it("publishes only bounded model rate limit evidence in inspect and trace copies",()=>{
   const rate_limit = {schema_version:1, http_status:429, reason:"tokens", outcome:"paused", attempt:3,
     request_id_hash:"0123456789ab", model_id:"provider/text-model:latest", retry_after_ms:5_000, retry_at:"2026-12-01T00:00:05Z"} as const;

@@ -90,6 +90,16 @@ it("inspects the requested page once and projects the retained planning status",
     const recovery = await host.execute({command:"inspect",input:{schema_version:1,task_session_id:task}});
     const notice = {type:"system.notice",notice:"creation_no_progress",code:"recovery_exhausted"};
     expect(recovery.value).toMatchObject({conversation:[{sequence:0},{payload:notice}],trace:{events:[notice]}});
+    const interruption={schema_version:1,reason:"execution_lease_lost",model_id:"text-1",lease_reason:"keepalive",
+      heartbeat_gap_ms:3000,request_status:"not_dispatched"};
+    const interrupted=projectCreationConversationEvent(creationJournalEventSchema.parse({
+      schema_version:2,task_session_id:task,event_id:"original:1",sequence:1,timestamp:user.timestamp,document_revision:14,stage:"brief",
+      payload:{type:"continuation.yield",continuation_id:"run",reason:"execution_lease_lost",interruption},
+    }));
+    get.mockResolvedValueOnce({task_session_id:task,phase:"conversing",agent_attempt_ids:[],runs:[],conversation:[user,interrupted]});
+    const localPause=await host.execute({command:"inspect",input:{schema_version:1,task_session_id:task}});
+    expect(localPause.value).toMatchObject({conversation:[{sequence:0},{payload:{interruption}}],
+      trace:{model_requests:0,events:[{stage:"brief",document_revision:14,label:"Creation interrupted",status:"yielded",interruption}]}});
     const rate_limit={schema_version:1,http_status:429,reason:"tokens",attempt:3,outcome:"paused",
       model_id:"provider/text-model",request_id_hash:"0123456789ab",retry_after_ms:12000,retry_at:"2026-12-01T00:00:12Z"};
     const limited=projectCreationConversationEvent(creationJournalEventSchema.parse({

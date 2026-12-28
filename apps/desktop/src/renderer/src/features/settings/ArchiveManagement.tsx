@@ -1,7 +1,7 @@
 import type { RendererProjectSummaryV1, TaskSessionSummaryViewV1 } from "@onepix/contracts";
 import { ManagementAction } from "@onepix/dsh-integration/client";
 import type { ProjectId, TaskSessionId } from "@onepix/domain";
-import { Folder, Inbox, RotateCcw } from "lucide-react";
+import { Folder, FolderArchive, RotateCcw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { TaskSessionApi } from "../../../../preload/task-session-api.js";
@@ -135,7 +135,7 @@ export function ArchiveManagement({ api, projects, active, onRestored, onOpen }:
         }}>
         <option value="">{t("settings.archive.allProjects")}</option>
         {[...names].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
-        <option value="none">{t("settings.archive.noProject")}</option>
+        <option value="none">{t("workspace.project.other")}</option>
       </select>
       <CatalogRefresh label={t("common.refresh")} disabled={busy} onClick={() => {
         setRestoreFailed(false);
@@ -152,8 +152,8 @@ export function ArchiveManagement({ api, projects, active, onRestored, onOpen }:
     {restoreFailed && <p className="error-text" role="alert">{t("settings.archive.restoreFailed")}</p>}
     <div className="task-archive__list" aria-busy={loading}>
       {[...groups].map(([id, rows]) => {
-        const name = id ? names.get(id) : t("settings.archive.noProject");
-        const Icon = id ? Folder : Inbox;
+        const name = id ? names.get(id) : t("workspace.project.other");
+        const Icon = id ? Folder : FolderArchive;
         return <div key={id ?? "none"} role="group" aria-label={name}>
           <h4><Icon size={15} aria-hidden="true" />{name}</h4>
           <ul>{rows.map(task => <li key={task.task_session_id}>

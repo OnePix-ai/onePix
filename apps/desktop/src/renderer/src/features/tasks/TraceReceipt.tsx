@@ -24,6 +24,7 @@ export function TraceReceipt({ event }: {
   if ("rate_limit" in event && event.rate_limit) failure.rate_limit = event.rate_limit;
   if (event.type === "creation.stage") {
     const { stage, document_revision, summary, collaboration } = event;
+    if (event.interruption) failure.interruption = event.interruption;
     if (stage) Object.assign(parameters, { stage, document_revision });
     if (summary) {
       parameters.operation = summary.operation;

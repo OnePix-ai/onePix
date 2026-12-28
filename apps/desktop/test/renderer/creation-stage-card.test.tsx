@@ -4,6 +4,16 @@ import {cleanup,render,screen} from "@testing-library/react";
 import {CreationStageCard} from "../../src/renderer/src/features/tasks/CreationStageCard.js";
 import {LocaleProvider} from "../../src/renderer/src/localization/LocaleProvider.js";
 afterEach(cleanup);
+it("requires receipt checks when a historical interruption has no dispatch evidence",async()=>{
+ render(<CreationStageCard stage="brief" revision={14} payload={{
+   type:"creation.stage",label:"Creation interrupted",status:"yielded",review:false,
+   interruption:{schema_version:1,reason:"execution_interrupted",request_status:"unknown"},
+ }}/>);
+ const alert=await screen.findByRole("alert");
+ expect(alert.textContent).toContain("could not confirm");
+ expect(alert.textContent).toContain("Trace");
+ expect(alert.textContent).not.toMatch(/cancelled|no request|not sent|lease/i);
+});
 it("identifies an automatic planning model rate limit wait without claiming that it finished",async()=>{
  render(<CreationStageCard stage="brief" revision={1} liveStep payload={{
   type:"creation.stage",label:"Model request retried",status:"running",review:false,rate_limit:{

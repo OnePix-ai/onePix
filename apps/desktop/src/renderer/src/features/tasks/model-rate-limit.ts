@@ -18,7 +18,7 @@ export function formatModelRateLimit(limit: ConversationModelRateLimit, t: Trans
     }),
     limit.request_id_hash && t("creation.rateLimit.requestHash", {hash:limit.request_id_hash}),
   ].filter(Boolean).join(" · ");
-  const action = limit.reason === "quota" ? t("taskSession.failure.action.checkQuota")
+  const action = limit.reason === "quota" ? t("creation.rateLimit.quotaAction")
     : t("creation.rateLimit.resume");
   return {title, details, action};
 }
