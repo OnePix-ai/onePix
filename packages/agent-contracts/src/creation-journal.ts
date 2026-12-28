@@ -1,4 +1,4 @@
-import { creationModelRateLimitSchema, taskHistoryQuotesSchema } from "@onepix/domain";
+import { creationExecutionInterruptionSchema, creationModelRateLimitSchema, taskHistoryQuotesSchema } from "@onepix/domain";
 import { creationContextCheckpointSchema } from "./creation-context.js";
 import { contextMeasurementSchema } from "./context-budget.js";
 import { creationOutputDiagnosticSchema, creationOutputRepairSchema } from "./creation-output-feedback.js";
@@ -63,7 +63,10 @@ const payload = z.discriminatedUnion("type", [
   z.object({type:z.literal("continuation.resume"),...run,reason:text}).strict(),
   z.object({type:z.literal("execution.time.reserve"),...conversational,call_event_id:id,kind:z.enum(["model","tool"]),reserved_ms:integer.min(1).max(MAX_CREATION_DISPATCH_MS)}).strict(),
   z.object({type:z.literal("execution.time.settle"),...conversational,call_event_id:id,elapsed_ms:integer.max(MAX_CREATION_DISPATCH_MS)}).strict(),
-  ...(["continuation.yield", "continuation.finish", "continuation.cancel"] as const).map(
+  z.object({type:z.literal("continuation.yield"), ...run, reason:text,
+    interruption:creationExecutionInterruptionSchema.optional()}).strict()
+    .refine(p => (p.reason === "execution_lease_lost") === (p.interruption !== undefined)),
+  ...(["continuation.finish", "continuation.cancel"] as const).map(
     (type) => z.object({ type: z.literal(type), ...run, reason: text }).strict(),
   ),
   z.object({ type: z.literal("control.notice"), text, restart_recovery:z.literal(true).optional() }).strict(),
@@ -242,7 +245,9 @@ export function reduceCreationJournal(previous: CreationJournalHeadV2 | undefine
   if (p.type === "continuation.start") {
     requireTransition(!continuation || (continuation.status !== "active" && !continuation.phase_feedback && !continuation.conversation && continuation.continuation_id !== p.continuation_id));
     if(p.quota_from_continuation_id!==undefined){
-      requireTransition(continuation?.status==="finished"&&continuation.continuation_id===p.quota_from_continuation_id&&
+      // Only the host may authorize a successor. Carry the complete ledger, including
+      // spent calls, across an idle pause or an interrupted legacy run.
+      requireTransition(continuation!==undefined&&continuation.continuation_id===p.quota_from_continuation_id&&
         !continuation.active_request&&!continuation.active_decision&&!continuation.active_action&&!continuation.active_compaction&&!continuation.unknown_compaction&&
         continuation.model_call_limit===p.model_call_limit&&continuation.tool_call_limit===p.tool_call_limit&&
         (p.active_time_policy===undefined||p.active_time_policy.schema_version===continuation.execution_time?.policy.schema_version&&p.active_time_policy.max_active_ms===continuation.execution_time.policy.max_active_ms&&p.active_time_policy.max_dispatch_ms===continuation.execution_time.policy.max_dispatch_ms));

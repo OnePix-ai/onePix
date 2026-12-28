@@ -35,6 +35,35 @@ it.each(["repeated_success_no_progress", "recovery_exhausted"])("reports %s as a
  const row=projectCreationConversationEvent(event(0,{type:"control.notice",text:`Creation capability unavailable: ${code}`}));
  expect(row?.payload).toEqual({type:"system.notice",notice:"creation_no_progress",code});
 });
+it("identifies an interrupted historical resume before dispatch even on a page that only contains the stop", async()=>{
+ const run={continuation_id:"original-run"};
+ const rows=[
+  event(0,{type:"model.failure",...run,request_event_id:"request:1",message:"Model request failed: RATE_LIMITED",
+   provider_phase:"submit",rate_limit:{schema_version:1,http_status:429,reason:"quota",outcome:"paused",attempt:1,model_id:"original-model"}}),
+  event(1,{type:"continuation.yield",...run,reason:"model_request_failed"}),
+  event(2,{type:"control.notice",text:"Creation capability unavailable: model_request_failed"}),
+  event(3,{type:"user.message",text:"I switched providers. Continue."}),
+  event(4,{type:"continuation.resume",...run,reason:"authorized_work_progression"}),
+  event(5,{type:"continuation.cancel",...run,reason:"cancelled"}),
+  event(6,{type:"control.notice",text:"Continue creation",restart_recovery:true}),
+ ];
+ const reader=new CreationConversationReader({visit:async(_id,visit)=>{for(const row of rows)visit(row);}});
+ const expected={type:"creation.stage",label:"Creation interrupted",status:"yielded",review:false,
+  interruption:{schema_version:1,reason:"execution_interrupted",request_status:"not_dispatched",model_id:"original-model"}};
+ expect((await reader.page(task,{latest:true,limit:1})).items[0]?.payload).toEqual(expected);
+ expect((await reader.page(task,{after_sequence:4})).items[0]?.payload).toEqual(expected);
+ rows.push(event(7,{type:"continuation.start",continuation_id:"other-run",model_call_limit:3,tool_call_limit:3}),
+  event(8,{type:"context.compaction.request",continuation_id:"other-run",through_sequence:5,history_digest:"a".repeat(64),source_count:3}),
+  event(9,{type:"continuation.cancel",continuation_id:"other-run",reason:"cancelled"}));
+ expect((await reader.page(task,{latest:true,limit:1})).items[0]?.payload).toEqual({...expected,
+  interruption:{schema_version:1,reason:"execution_interrupted",request_status:"unknown"}});
+ const userCancel=projectCreationConversationEvent(event(10,{type:"continuation.cancel",...run,reason:"user_cancelled"}));
+ expect(userCancel?.payload).toEqual({type:"creation.stage",label:"Creation cancelled",status:"cancelled",review:false});
+ rows.push(event(10,{type:"continuation.start",continuation_id:"fresh",model_call_limit:3,tool_call_limit:3}),
+  event(11,{type:"continuation.cancel",continuation_id:"fresh",reason:"cancelled"}));
+ expect((await reader.page(task,{latest:true,limit:1})).items[0]?.payload).toEqual({...expected,
+  interruption:{schema_version:1,reason:"execution_interrupted",request_status:"not_dispatched"}});
+});
 it("recovers the rate limit from earlier retry receipts on a paged historical pause without crossing turns",async()=>{
  const rows: ReturnType<typeof event>[] = [];
  const catalog = {schema_version:1,scope:{kind:"global"},system_inventory_digest:"a".repeat(64),after_revision:0,through_revision:0,catalog_revision:0,items:[]};

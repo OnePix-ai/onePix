@@ -9,6 +9,7 @@ import { DetailDialog } from "./ConversationDetails.js";
 import { TraceReceipt } from "./TraceReceipt.js";
 import { creationStageLabels } from "./CreationStageCard.js";
 import { formatModelRateLimit } from "./model-rate-limit.js";
+import { formatCreationInterruption } from "./creation-interruption.js";
 import { reportFacts, reportTitle } from "./CollaborationCard.js";
 import type { TaskConversationTurn } from "./task-conversation-turns.js";
 import "./conversation-trace.css";
@@ -179,9 +180,12 @@ function projectRows(trace:ConversationTrace,t:T,locale:string) {
     const compaction = event.type==="creation.stage" && event.summary?.operation==="compaction" ||
       event.type==="system.notice" && event.code==="context_compaction_failed";
     const limit = "rate_limit" in event && event.rate_limit ? formatModelRateLimit(event.rate_limit,t,locale,compaction) : undefined;
-    const title=limit?.title ?? describe(event,t);
+    const interruption=event.type==="creation.stage" && event.interruption
+      ? formatCreationInterruption(event.interruption,t,locale) : undefined;
+    const title=interruption?.title ?? limit?.title ?? describe(event,t);
     const tool=event.type==="creation.stage" ? event.summary?.tool : undefined;
-    const note=limit?.details ?? details(event,t,format).join(" · ");
+    const note=interruption ? [interruption.details,interruption.dispatch,interruption.diagnostic].filter(Boolean).join(" · ")
+      : limit?.details ?? details(event,t,format).join(" · ");
     const issue=!!limit || isIssue(event);
     const kind=limit ? "model" : category(event);
     const start=typeof elapsed==="number" ? at-elapsed : at;

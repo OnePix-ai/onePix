@@ -433,6 +433,7 @@ function projectJournalEvent(
     case "continuation.resume":
       return processCard(event, "Creation continued", "running");
     case "continuation.yield":
+      if(payload.reason==="execution_lease_lost")return processCard(event,"Creation interrupted","yielded");
       if(payload.reason==="repeated_success_no_progress")return processCard(event,"Creation paused: repeated successful operations made no work progress","yielded");
       return processCard(event, payload.reason==="recovery_exhausted"?"Automatic recovery paused after no progress":payload.reason==="recovery_not_allowed"?"Creation paused: original operation requires attention":"Creation paused", "yielded");
     case "continuation.finish":
@@ -440,6 +441,7 @@ function projectJournalEvent(
         ? processCard(event, "Creation failed", "failed")
         : processCard(event, "Creation finished", "completed");
     case "continuation.cancel":
+      if(payload.reason==="cancelled")return processCard(event,"Creation interrupted","yielded");
       return processCard(event, "Creation cancelled", "cancelled");
     case "phase.feedback.request":
     case "model.request":

@@ -47,6 +47,7 @@ export function creationModelFixture(decisions:CreationDecisionPort,onRelease:()
  const wrap=(lease:CreationModelLease):CreationModelLease=>({...lease,decisions,release(){lease.release();onRelease();}});
  return {state:f.state,configureSpeech(){const {snapshot_id:_snapshot,...body}=f.state.current;f.state.current=createProviderConfigSnapshot({...body,profiles:body.profiles.map(profile=>({...profile,models:profile.models.map(model=>({...model,capabilities:[...new Set([...model.capabilities,"speech" as const])]}))}))});},changeModel(){f.state.current=snapshot("model-a",2);},runtime:{
   async beginCreation(...args:Parameters<typeof f.factory.beginCreation>){const lease=await f.factory.beginCreation(...args);return lease?wrap(lease):undefined;},
+  selection: f.factory.selection,
   restoreSkillEvaluation: f.factory.restoreSkillEvaluation,
   async restoreCreation(...args:Parameters<typeof f.factory.restoreCreation>){return wrap(await f.factory.restoreCreation(...args));}
  }};

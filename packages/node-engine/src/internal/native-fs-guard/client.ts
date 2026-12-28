@@ -35,6 +35,9 @@ const DEFAULT_IDLE_TIMEOUT_MS = 2_000;
 const PUBLICATION_TERMINAL_TIMEOUT_MS = 30_000;
 const PUBLICATION_LEASE_WAIT_MS = 30_000;
 const DEFAULT_KEEPALIVE_INTERVAL_MS = 500;
+// Matches the native EXECUTION_HEARTBEAT_TIMEOUT for an already held lock.
+// Handshake, release and file mutation frames retain their shorter bounds.
+const EXECUTION_HEARTBEAT_TIMEOUT_MS = 10_000;
 const DEFAULT_TOTAL_TIMEOUT_MS = 10 * 60 * 1_000;
 const DEFAULT_SHUTDOWN_GRACE_MS = 1_000;
 const DEFAULT_MAX_STDERR_BYTES = 64 * 1_024;
@@ -441,13 +444,17 @@ function enqueueLeaseKeepalive(record: LeaseRecord): Promise<void> {
     record.keepaliveStartedGap=boundedGap(record.lastAcknowledgmentAt);
     record.keepalivePhase="send";
     const inputSequence = record.nextInputSequence++;
-    const acknowledgment = record.process.nextFrame();
+    const sentAt = performance.now();
+    const acknowledgment = record.process.nextFrame(record.execution ? EXECUTION_HEARTBEAT_TIMEOUT_MS : undefined);
     void acknowledgment.catch(() => undefined);
     await record.process.send({ frame_sequence: inputSequence, type: "keepalive" });
     record.keepalivePhase="ack";
     const outputSequence = record.nextOutputSequence++;
     assertFrameType(await acknowledgment, "lease-alive", outputSequence);
-    record.lastAcknowledgmentAt = performance.now();
+    // A stalled event loop can deliver a buffered reply before its overdue timer.
+    const receivedAt = performance.now();
+    if (record.execution && receivedAt - sentAt >= EXECUTION_HEARTBEAT_TIMEOUT_MS) throw failed();
+    record.lastAcknowledgmentAt = receivedAt;
     if (leaseIsLost(record) || record.process.hasUnexpectedOutput()) throw failed();
     record.keepalivePhase="idle";
   });
@@ -649,11 +656,11 @@ class RunningNativeProcess {
         if (error === null || error === undefined) resolve();
         else reject(error);
       });
-    }));
+    }), frame.type === "keepalive" ? EXECUTION_HEARTBEAT_TIMEOUT_MS : undefined);
   }
 
   async nextFrame(timeoutMs = this.#settings.idleTimeoutMs): Promise<NativeFsGuardOutputFrame> {
-    const line = await this.#bounded(this.#frames.next(timeoutMs));
+    const line = await this.#bounded(this.#frames.next(timeoutMs), timeoutMs);
     const frame = parseNativeFsGuardOutputFrame(line);
     if (this.#executionLease && frame.type === "lease-alive") {
       // An execution owner has no whole-process lifetime. Bound each acknowledged
@@ -728,12 +735,11 @@ class RunningNativeProcess {
     this.#settled = true;
   }
 
-  async #bounded<Value>(operation: Promise<Value>): Promise<Value> {
-    // Execution owns one original lock until its owner settles; every wire
-    // operation still has the same finite idle bound. Payload commands retain
-    // their original whole-process deadline.
+  async #bounded<Value>(operation: Promise<Value>, executionTimeoutMs = this.#settings.idleTimeoutMs): Promise<Value> {
+    // Execution owns one original lock and bounds each wire exchange.
+    // Payload commands retain their original whole-process deadline.
     const totalRemaining = this.#executionLease
-      ? this.#settings.idleTimeoutMs
+      ? executionTimeoutMs
       : this.#settings.totalTimeoutMs - (Date.now() - this.#startedAt);
     if (totalRemaining <= 0) throw failed();
     return withDeadline(operation, totalRemaining);

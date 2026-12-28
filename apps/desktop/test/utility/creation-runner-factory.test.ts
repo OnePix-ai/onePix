@@ -840,6 +840,41 @@ it("does not create a missing original owner admission when an expired unknown a
  }finally{await f.close();}
 });
 
+it("detects a switched planning profile without replacing the old pin or generating", async () => {
+  const {creationModelChangeCheck} = await import("../../src/utility/task-session/creation-runner-factory.js");
+  const f=await localFixture();
+  try {
+    const run={continuation_id:"pinned",model_call_limit:8,tool_call_limit:8};
+    const first=await f.open().open((await f.entry.sessions.get(f.id))!,new AbortController().signal,run);
+    first.release();
+    const original=(await f.entry.initializations.get(f.id))!;
+    const binding={task_session_id:f.id,continuation_id:run.continuation_id,original_owner_digest:original.identity_digest};
+    const changed=creationModelChangeCheck(f.root,f.model.runtime.selection);
+    expect(await changed(binding)).toBe(false);
+    const planning=f.model.state.current.agent_defaults.planning!;
+    f.model.changeModel();
+    expect(await changed(binding)).toBe(true);
+    expect(await changed({...binding,model_overrides:{schema_version:2,planning}})).toBe(false);
+    const otherProfile=creationModelChangeCheck(f.root,async()=>({...planning,profile_id:"another_profile"}));
+    expect(await otherProfile(binding)).toBe(true);
+    expect(await creationModelChangeCheck(f.root,async()=>undefined)(binding)).toBe(true);
+    expect(f.model.state.generates).toBe(0);
+    expect(f.model.state.retains).toBe(f.model.state.releases);
+  } finally {await f.close();}
+});
+
+it("reduces execution ownership loss to safe retry evidence and excludes caller cancellation", async () => {
+  const {executionInterruption}=await import("../../src/utility/task-session/creation-runner-factory.js");
+  const {NativeFsGuardClientError}=await import("../../src/native-fs-guard/client.js");
+  const loss=new NativeFsGuardClientError("NATIVE_FS_GUARD_EXECUTION_LOST", {
+    reason:"helper_exit",heartbeat_gap_ms:6003,next_input_sequence:4,next_output_sequence:3,
+  });
+  expect(executionInterruption(new Error("cancel"),"model-a")).toBeUndefined();
+  expect(executionInterruption(loss,"model-a")).toEqual({schema_version:1,reason:"execution_lease_lost",
+    request_status:"not_dispatched",model_id:"model-a",lease_reason:"process_exit",heartbeat_gap_ms:6003});
+  expect(executionInterruption(loss,"https://sensitive.invalid")).not.toHaveProperty("model_id");
+});
+
 it("pins the original creator model before its first request and restores it after default changes",async()=>{
  const f=await localFixture();try{
   f.state.commands=[{id:"resources.local-read",version:"1.0.0",description:"Read",sideEffect:"local-read",approval:"never",idempotency:"safe",inputSchema:z.object({}),outputSchema:z.object({}),execute:async()=>({})}];

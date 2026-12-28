@@ -718,7 +718,7 @@ fn run_lease(
         // keepalive branch above has verified the exact original OS lock.
         if result.is_ok() && !machine.is_terminal() {
             if let Some(deadline) = &execution_deadline {
-                if !deadline.accepted_frame() {
+                if !deadline.accepted_frame(lease.is_some()) {
                     lease.take();
                     return lease_terminal(&mut stdout, &mut machine, NativeCode::Timeout);
                 }
@@ -1150,13 +1150,29 @@ mod execution_lease_lifecycle_tests {
     }
 
     #[test]
+    fn execution_lease_survives_a_busy_owner_beyond_the_payload_idle_limit() {
+        let key = format!("task_session_{}", "p".repeat(26));
+        let mut child = LeaseChild::start(true, Duration::from_millis(400));
+        child.acquire(&key);
+        std::thread::sleep(onepix_fs_guard::deadline::MAX_IDLE_FRAME_INTERVAL + Duration::from_millis(350));
+        assert!(matches!(ProjectLease::acquire(&child.root, &key), Err(LeaseError::Busy)));
+        child.send(serde_json::json!({"frame_sequence":2,"type":"keepalive"}));
+        assert_eq!(child.frame()["type"], "lease-alive");
+        child.send(serde_json::json!({"frame_sequence":3,"type":"release"}));
+        assert_eq!(child.frame()["type"], "released");
+        assert_eq!(child.join(), 0);
+        ProjectLease::acquire(&child.root, &key).unwrap();
+    }
+
+    #[test]
     fn execution_lease_idle_owner_expires_and_releases_original_lock() {
         let key = format!("task_{}", "b".repeat(26));
         let mut child = LeaseChild::start(true, Duration::from_millis(400));
         child.acquire(&key);
         child.terminal("TIMEOUT");
-        assert!(child.started.elapsed() >= onepix_fs_guard::deadline::MAX_IDLE_FRAME_INTERVAL);
-        assert!(child.started.elapsed() < Duration::from_secs(4));
+        let timeout = onepix_fs_guard::deadline::EXECUTION_HEARTBEAT_TIMEOUT;
+        assert!(child.started.elapsed() >= timeout);
+        assert!(child.started.elapsed() < timeout + Duration::from_secs(2));
         ProjectLease::acquire(&child.root, &key).unwrap();
     }
 
@@ -1170,6 +1186,7 @@ mod execution_lease_lifecycle_tests {
                 child.send(serde_json::json!({"frame_sequence":2,"type":"abort"}));
             } else { child.input.take(); }
             child.terminal(if abort { "ABORTED" } else { "PARENT_CLOSED" });
+            assert!(child.started.elapsed() < onepix_fs_guard::deadline::MAX_IDLE_FRAME_INTERVAL);
             ProjectLease::acquire(&child.root, &key).unwrap();
         }
     }

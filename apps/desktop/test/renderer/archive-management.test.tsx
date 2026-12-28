@@ -45,7 +45,8 @@ it("filters archived tasks by project and search, ignores stale responses and lo
   expect(within(group).getByText("第一集")).toBeTruthy();
   expect(within(group).queryByText("预告片")).toBeNull();
   expect(group.querySelector("time")?.dateTime).toBe(task.archived_at);
-  expect(within(screen.getByRole("group", { name: "No project" })).getByText("预告片")).toBeTruthy();
+  expect(screen.getByRole("option", {name: "Other"})).toBeTruthy();
+  expect(within(screen.getByRole("group", { name: "Other" })).getByText("预告片")).toBeTruthy();
   expect(api.list).toHaveBeenCalledWith({ schema_version: 1, archived: true, page_size: 100 });
   let complete!: (page: TaskSessionPageViewV1) => void;
   api.list.mockReturnValueOnce(new Promise(resolve => { complete = resolve; }));

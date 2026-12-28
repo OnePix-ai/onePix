@@ -3,6 +3,7 @@ import type {MessageKey} from "../../localization/catalogs.js";
 import {useI18n} from "../../localization/LocaleProvider.js";
 import {useWorkspaceClient} from "../../workspace-client.js";
 import { formatModelRateLimit } from "./model-rate-limit.js";
+import { formatCreationInterruption } from "./creation-interruption.js";
 type Payload=Extract<TaskConversationEventV1["payload"],{type:"creation.stage"}>;
 
 export const creationStageLabels: Readonly<Record<string, MessageKey>> = {
@@ -15,6 +16,7 @@ export const creationStageLabels: Readonly<Record<string, MessageKey>> = {
  "Model request started":"creation.process.model.started","Model request failed":"creation.process.model.failed",
  "Model result unknown":"creation.process.model.unknown","Model request retried":"creation.process.model.retried",
  "Creation continued":"creation.process.flow.continued","Creation cancelled":"creation.process.flow.cancelled",
+ "Creation interrupted":"creation.interruption.title",
  "Creation paused":"creation.process.flow.paused","Creation failed":"creation.process.flow.failed","Creation finished":"creation.process.flow.finished",
  "Review submitted":"creation.process.flow.review","Automatic recovery paused after no progress":"creation.process.flow.recoveryExhausted",
  "Creation paused: repeated successful operations made no work progress":"creation.process.flow.noProgress",
@@ -38,6 +40,14 @@ export function OperationAttempts({events}:{readonly events?:readonly TaskConver
 export function CreationStageCard({payload,stage,revision,attempts,partialSeriesAudio,historical,compact,liveStep}:{readonly payload:Payload;readonly stage?:CreationStage|undefined;readonly revision?:number|undefined;readonly attempts?:readonly TaskConversationEventV1[]|undefined;readonly partialSeriesAudio?:boolean;readonly historical?:boolean;readonly compact?:boolean;readonly liveStep?:boolean}):React.JSX.Element{
  const {t,locale}=useI18n(),summary=payload.summary;
  const {Tool}=useWorkspaceClient().chat;
+ if(payload.interruption){
+  const interruption=formatCreationInterruption(payload.interruption,t,locale,stage,revision);
+  return <div className={historical?"quiet-text":"task-session-turn-failure"} role={historical?undefined:"alert"}>
+   <strong>{interruption.title}</strong>
+   {interruption.details && <p>{interruption.details}</p>}
+   <p>{interruption.dispatch}{!historical && <>{" "}{interruption.action}</>}</p>
+  </div>;
+ }
  const format=new Intl.NumberFormat(locale,{maximumFractionDigits:1});
  const lead=summary?.tool??(summary?.operation==="revise_document"?t("creation.process.editDocument"):undefined);
  const start=attempts?.[0]?.payload;

@@ -1,7 +1,7 @@
 import { creationAdmissionAuthorization, creationAdmissionIdentity, creationApprovalContinueHandoffEvent, creationApprovalHandoffEvent, matchesCreationAdmissionJournal, settledUnsentCreationRequest } from "@onepix/agent-contracts";
 import type { CreationRunner, CreationRunInput } from "./creation-runner.js";
 import { creationPlanInputSchema, type CreationPlanInput, creationInitializationSchema, creationInitializationInputSchema, type CreationInitializationInput, type CreationInitializationStore, agentPlanBundleSchema, creationJournalEventSchema, creationAdmissionSchema, creationDirectInputSchema, type CreationAdmissionStore, type CreationAdmissionV2, type CreationDirectInput, type CreationJournalStore, type CreationJournalEventV2 } from "@onepix/agent-contracts";
-import { checkCreationCommitAdmission, type CreationCommitAdmission, CreationOperationService, type CreationSessionService, type CreationOperationLookup, type CreationOperationV1, type CreationStateV2, type ProductionPlan } from "@onepix/application";
+import { CreationModelNotDispatchedError, checkCreationCommitAdmission, type CreationCommitAdmission, CreationOperationService, type CreationSessionService, type CreationOperationLookup, type CreationOperationV1, type CreationStateV2, type ProductionPlan } from "@onepix/application";
 import type { CreationDocumentV2, CreationStage, TaskSessionId, ExecutionPolicyV1 } from "@onepix/domain";
 export interface CreationPlanApprovalIntent {
   task_session_id: TaskSessionId;
@@ -21,6 +21,7 @@ export interface CreationControllerDependencies {
   };
   interactiveOperations?: CreationOperationService;
   runners?: {
+    executionInterruption?(reason:unknown): import("@onepix/domain").CreationExecutionInterruption | undefined;
     open(state: CreationStateV2, signal: AbortSignal, originalRun: Readonly<Pick<CreationRunInput, "continuation_id" | "model_call_limit" | "tool_call_limit">>): Promise<{
       runner: CreationRunner;
       release(): void;
@@ -494,6 +495,29 @@ export class CreationController {
     try {
       attempt = await this.dependencies.runners.open(state, run.signal, originalRun);
     } catch (error) {
+      const interruption = run.signal.aborted && this.dependencies.runners.executionInterruption?.(run.signal.reason);
+      if (interruption && interruption.request_status === "not_dispatched") {
+        const head = await this.dependencies.journal.readHead(run.task_session_id);
+        const cursor = head?.continuation;
+        // The host may have committed a successor before opening its runner. Only
+        // yield that exact idle owner. In-flight turns still require reconciliation.
+        if (head && cursor?.continuation_id === run.continuation_id && cursor.status === "active" &&
+            !cursor.active_request && !cursor.active_action && !cursor.active_decision && !cursor.conversation &&
+            !cursor.phase_feedback && !cursor.active_compaction && !cursor.unknown_compaction &&
+            !cursor.execution_time?.reservations.some(r => r.retained || r.elapsed_ms === undefined)) {
+          const tail = (await this.dependencies.journal.page(run.task_session_id,{after_sequence:head.event_count-2,limit:1})).items.at(-1);
+          if (tail?.sequence === head.event_count - 1 && tail.payload.type === "continuation.start" &&
+              tail.payload.continuation_id === run.continuation_id) {
+            await this.dependencies.journal.append(creationJournalEventSchema.parse({
+              schema_version:2, task_session_id:run.task_session_id, event_id:crypto.randomUUID(),
+              sequence:head.event_count, timestamp:this.dependencies.clock.now().toISOString(),
+              document_revision:state.document.revision, stage:state.session.current_stage,
+              payload:{type:"continuation.yield",continuation_id:run.continuation_id,reason:interruption.reason,interruption},
+            }),head.revision);
+            return {status:"blocked" as const,reason:interruption.reason,cause:new CreationModelNotDispatchedError()};
+          }
+        }
+      }
       return {
         status: "blocked" as const,
         reason: error instanceof Error ? error.message : "creator_unavailable"

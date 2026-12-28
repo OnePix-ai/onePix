@@ -8,7 +8,7 @@ import { sourcePage } from "../../../../packages/agent-contracts/test/creation-s
 import { creationFixture } from "../../../../packages/application/test/creation-fixture.js";
 import { creationAdmissionAuthorization, creationAdmissionIdentity, creationAdmissionSchema, creationAppliedResourceProof, creationIntentGrantSchema, creationJournalEventSchema } from "@onepix/agent-contracts";
 import { AgentCommandRegistry, CreationRunner, runAgentCli } from "@onepix/agent-execution";
-import { canonicalCreationValue, createAssetBasedInput, createStandardInput, CreationOperationService } from "@onepix/application";
+import { canonicalCreationValue, createAssetBasedInput, createStandardInput, CreationModelNotDispatchedError, CreationOperationService } from "@onepix/application";
 import { catalogFixture } from "../../../../packages/agent-contracts/test/creation-catalog-fixture.js";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
@@ -3882,6 +3882,104 @@ it.each(["document","composition","cancelled","media"] as const)("does not expli
  expect(turns).toHaveLength(1);expect((await entry.journal.page(id,{limit:100})).items.filter(event=>event.payload.type==="model.retry")).toEqual([]);expect(f.starts).toEqual([]);
 });
 
+async function stoppedPlanningFixture(stop: "quota" | "cancelled" | "user_cancelled" | "inflight" | "ambiguous" | "execution_lease_lost", changed=true, notices=true) {
+  const fixture = await workingIntentFixture(true);
+  const {f, id, service, original} = fixture;
+  const entry = service.dependencies.entry, state = (await entry.sessions.get(id))!;
+  const run = {continuation_id:"pinned_planner"};
+  const append = async (payload:import("@onepix/agent-contracts").CreationJournalEventV2["payload"]) => {
+    const head = await entry.journal.readHead(id);
+    const sequence = head?.event_count ?? 0;
+    const event_id = `planning_event_${sequence}`;
+    await entry.journal.append({schema_version:2,task_session_id:id,event_id,sequence,timestamp:f.now,
+      document_revision:state.document.revision,stage:state.session.current_stage,payload},head?.revision??null);
+    return event_id;
+  };
+  await append({type:"continuation.start",...run,model_call_limit:4,tool_call_limit:2,
+    active_time_policy:{schema_version:1,max_active_ms:60000,max_dispatch_ms:10000}});
+  const call = await append({type:"model.request",...run,resource_catalog:catalogFixture(0),resource_context_issues:[],applied_resources:[]});
+  await append({type:"execution.time.reserve",...run,kind:"model",call_event_id:call,reserved_ms:10000});
+  await append({type:"execution.time.settle",...run,call_event_id:call,elapsed_ms:2345});
+  await append({type:"model.failure",...run,request_event_id:call,message:"Model request failed: RATE_LIMITED",
+    rate_limit:{schema_version:1,http_status:429,model_id:"old-planner",outcome:"paused",attempt:1,reason:"quota"}});
+  await append({type:"continuation.yield",...run,reason:"model_request_failed"});
+  if(notices)await append({type:"control.notice",text:"Creation capability unavailable: model_request_failed"});
+  if(stop!=="quota") {
+    await append({type:"user.message",text:"I changed providers"});
+    await append({type:"continuation.resume",...run,reason:"authorized_work_progression"});
+    if(stop==="inflight") await append({type:"model.request",...run,resource_catalog:catalogFixture(0),resource_context_issues:[],applied_resources:[]});
+    if(stop==="ambiguous") await append({type:"user.message",text:"Another turn arrived while the lease was being lost"});
+    if(stop==="execution_lease_lost") await append({type:"continuation.yield",...run,reason:stop,
+      interruption:{schema_version:1,reason:stop,request_status:"not_dispatched",model_id:"old-planner",lease_reason:"keepalive",heartbeat_gap_ms:6500}});
+    else await append({type:"continuation.cancel",...run,reason:stop==="user_cancelled"?stop:"cancelled"});
+    if(notices)await append({type:"control.notice",text:"Continue creation: previous attempt",restart_recovery:true});
+  }
+  const before = (await entry.journal.readHead(id))!.continuation!;
+  const changedModel = vi.fn(async()=>changed);
+  service.dependencies.planningModelChanged = changedModel;
+  const resume = vi.spyOn(entry.controller,"continue").mockResolvedValue({status:"yielded",reason:"reply"});
+  const send = {schema_version:1 as const,task_session_id:id,expected_revision:(await f.metadata.get(id))!.revision,
+    idempotency_key:`task_session_operation_${"r".repeat(26)}`,message:"Continue the current work"};
+  const play = {schema_version:1 as const,task_session_id:id,expected_revision:state.revision,
+    document_revision:state.document.revision,operation_id:`task_session_operation_${"s".repeat(26)}`};
+  return {...fixture,entry,before,changedModel,resume,send,play,original};
+}
+
+it.each(["quota","cancelled","execution_lease_lost"] as const)("rebinds an explicitly resumed %s planner without resetting work or allowance",async stop=>{
+  const {service,id,entry,authored,original,before,changedModel,resume,send,play,f}=await stoppedPlanningFixture(stop);
+  if(stop==="quota") await service.send(send);
+  else await service.creationContinue(play);
+  const current = (await entry.journal.readHead(id))!.continuation!;
+  expect(current.continuation_id).not.toBe(before.continuation_id);
+  expect(current).toEqual({...before,status:"active",continuation_id:current.continuation_id});
+  expect(resume).toHaveBeenCalledWith(expect.objectContaining({continuation_id:current.continuation_id}));
+  if(stop!=="cancelled")expect(changedModel).toHaveBeenCalledWith(expect.objectContaining({
+    task_session_id:id,continuation_id:before.continuation_id,original_owner_digest:original!.identity_digest,
+    model_overrides:{schema_version:2,planning:null},
+  }));
+  expect((await entry.sessions.get(id))!.document).toEqual(authored);
+  expect(f.starts).toEqual([]);
+});
+
+it.each(["quota","user_cancelled","inflight","ambiguous","execution_lease_lost"] as const)("does not rotate a %s planner without a safe new selection",async stop=>{
+  const unsafe=stop==="user_cancelled"||stop==="inflight"||stop==="ambiguous";
+  const {service,id,entry,before,changedModel,play}=await stoppedPlanningFixture(stop,unsafe);
+  await service.creationContinue(play);
+  expect((await entry.journal.readHead(id))!.continuation).toEqual(before);
+  if(unsafe) expect(changedModel).not.toHaveBeenCalled();
+  else expect(changedModel).toHaveBeenCalledOnce();
+});
+
+it.each(["quota","execution_lease_lost"] as const)("keeps the same planner and allowance after %s even if no notice was written",async stop=>{
+  const {service,send,resume,before}=await stoppedPlanningFixture(stop,false,false);
+  await service.send(send);
+  expect(resume).toHaveBeenCalledWith(expect.objectContaining({continuation_id:before.continuation_id}));
+});
+
+it.each(["episode","standalone"] as const)("retries an unsent new %s intent with one grant and the current owner's signal",async scope=>{
+  const {service,id,request,f}=await workingIntentFixture();
+  const lifetimes = retainFixtureOwnership(service);
+  const owner = new AbortController();
+  service.dependencies.ownership!.currentSignal = () => owner.signal;
+  service.dependencies.ownership!.retain = lifetime => { lifetimes.push(lifetime); };
+  if(scope==="episode")vi.spyOn(service as unknown as {seriesIterationFamily():Promise<{id:string}>},"seriesIterationFamily")
+    .mockResolvedValue({id:`task_session_${"k".repeat(26)}`});
+  const continued = vi.spyOn(service.dependencies.entry.controller,"continue")
+    .mockResolvedValueOnce({status:"blocked",reason:"execution_lease_lost",cause:new CreationModelNotDispatchedError()})
+    .mockResolvedValue({status:"yielded",reason:"reply"});
+  try {
+    await service.creationNewIntent(request);
+    await Promise.all(lifetimes);
+    expect(continued).toHaveBeenCalledTimes(2);
+    expect(continued.mock.calls[0]![0].signal).toBe(owner.signal);
+    expect(continued.mock.calls[1]![0].continuation_id).toBe(continued.mock.calls[0]![0].continuation_id);
+    const events = (await f.entry.journal.page(id,{limit:100})).items;
+    expect(events.filter(event=>event.payload.type==="user.message"&&event.event_id===request.operation_id)).toHaveLength(1);
+    expect(events.filter(event=>event.payload.type==="control.notice"&&event.payload.text.startsWith("Creation intent grant: "))).toHaveLength(1);
+    expect(f.starts).toEqual([]);
+  } finally {service.stopAutomaticRecovery();}
+});
+
 it("never treats a persisted model request without its actual unknown event as explicit retry authority",async()=>{
  const {f,service,id}=await workingIntentFixture(),entry=service.dependencies.entry,state=(await entry.sessions.get(id))!;
  const append=async(event_id:string,payload:import("@onepix/agent-contracts").CreationJournalEventV2["payload"])=>{const head=await entry.journal.readHead(id);return entry.journal.append({schema_version:2,task_session_id:id,event_id,sequence:head?.event_count??0,timestamp:f.now,document_revision:state.document.revision,stage:state.session.current_stage,payload},head?.revision??null);};
@@ -5251,7 +5349,7 @@ it.each(["unchanged","document","cancelled"] as const)("recovers only the exact 
  expect(f.starts).toEqual([]);
 });
 
-it.each(["unsent","persistent_loss","unknown","caller_cancelled","shutdown","shutdown_during_retry"] as const)("bounds automatic send recovery to one proven unsent request: %s",async mode=>{
+it.each(["unsent","continue_unsent","persistent_loss","unknown","caller_cancelled","shutdown","shutdown_during_retry"] as const)("bounds automatic send recovery to one proven unsent request: %s",async mode=>{
  const {NativeExecutionOwnership}=await import("../../../../packages/node-engine/src/execution-ownership.js");
  const {NativeFsGuardClient,NativeFsGuardClientError}=await import("../../../../packages/node-engine/src/internal/native-fs-guard/client.js");
  const {CreationModelNotDispatchedError}=await import("@onepix/application");
@@ -5287,15 +5385,20 @@ it.each(["unsent","persistent_loss","unknown","caller_cancelled","shutdown","shu
    }},resources:{resolve:async(_state,after)=>({catalog:catalogFixture(after,after),applied_resources:[]})},context:{fits:()=>true},artifacts:{verify:async()=>undefined},generation:{prepare:async()=>{throw Error("unexpected_media");}}
   })})};
   const operation=`task_session_operation_${"n".repeat(26)}`;
-  await service.send({schema_version:1,task_session_id:id,expected_revision:(await f.metadata.get(id))!.revision,idempotency_key:operation,message:"Save the knowledge and skill"},caller.signal);
-  if(mode==="unsent")await expect(ownership.settle()).resolves.toBeUndefined();
+  if(mode==="continue_unsent"){
+   const state=(await entry.sessions.get(id))!;
+   await service.creationContinue({schema_version:1,task_session_id:id,operation_id:operation,expected_revision:state.revision,document_revision:state.document.revision},caller.signal);
+  } else await service.send({schema_version:1,task_session_id:id,expected_revision:(await f.metadata.get(id))!.revision,idempotency_key:operation,message:"Save the knowledge and skill"},caller.signal);
+  const recovered=mode==="unsent"||mode==="continue_unsent";
+  if(recovered)await expect(ownership.settle()).resolves.toBeUndefined();
   else await expect(ownership.settle()).rejects.toThrow("execution_lifetime_unresolved");
-  expect(attempts).toBe(mode==="unsent"||mode==="persistent_loss"?2:1);
+  expect(attempts).toBe(recovered||mode==="persistent_loss"?2:1);
   expect(acquire).toHaveBeenCalledTimes(mode==="shutdown_during_retry"?2:attempts);
   const events:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];await entry.journal.visit(id,event=>{events.push(event);});
-  expect(events.filter(event=>event.event_id===operation&&event.payload.type==="user.message")).toHaveLength(1);
+  if(mode==="continue_unsent")expect(events.filter(e=>e.payload.type==="control.notice"&&e.payload.text.startsWith("Continue creation:"))).toHaveLength(1);
+  else expect(events.filter(event=>event.event_id===operation&&event.payload.type==="user.message")).toHaveLength(1);
   expect(events.filter(event=>event.payload.type==="model.unknown")).toHaveLength(mode==="unknown"?1:0);
-  expect(events.some(event=>event.payload.type==="assistant.response"&&event.payload.text==="Resource maintenance can continue")).toBe(mode==="unsent");
+  expect(events.some(event=>event.payload.type==="assistant.response"&&event.payload.text==="Resource maintenance can continue")).toBe(recovered);
  }finally{acquire.mockRestore();}
 });
 

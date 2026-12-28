@@ -2043,6 +2043,47 @@ describe("TaskSessionRoute", () => {
     expect(inspector.textContent).toContain("0123456789ab");
   });
 
+  it("explains a local lease interruption once in the affected turn and in the trace without suggesting a duplicate send",async()=>{
+    const task=detail();
+    const operationId=`task_session_operation_${"q".repeat(26)}`;
+    const {send,generate}=renderRoute(undefined,{...task,creation_series_queue:[{
+      operation_id:operationId,user_event_id:operationId,status:"failed",message:"继续制作",timestamp:task.updated_at,
+    }],conversation:[
+      {...task.conversation[0]!,creation:{event_id:operationId,stage:"brief",document_revision:14}},
+      {...task.conversation[1]!,creation:{event_id:"local:1",stage:"brief",document_revision:14},
+        payload:{type:"creation.stage",label:"Creation interrupted",status:"yielded",review:false,
+          interruption:{schema_version:1,reason:"execution_lease_lost",model_id:"planning-1",request_status:"not_dispatched",
+            lease_reason:"keepalive",heartbeat_gap_ms:2400}}},
+    ]});
+    const log=await screen.findByRole("log");
+    const alert=within(log).getByRole("alert");
+    for(const text of ["执行锁","简述","版本 14","规划模型","planning-1","未发出","继续制作"])expect(alert.textContent).toContain(text);
+    expect(log.textContent).not.toMatch(/已取消创作|可以重新发送|限流|HTTP 429/);
+    await userEvent.click(screen.getByRole("button",{name:"轨迹"}));
+    const inspector=within(await screen.findByRole("dialog",{name:"调用轨迹"})).getByRole("region",{name:"记录详情"});
+    for(const text of ["执行锁","planning-1","未发出","心跳","2,400 ms"])expect(inspector.textContent).toContain(text);
+    expect(send).not.toHaveBeenCalled();
+    expect(generate).not.toHaveBeenCalled();
+  });
+
+  it("keeps an interruption in history without asking to retry after the same turn has recovered",async()=>{
+    const task=detail();
+    const {send}=renderRoute(undefined,{...task,conversation:[
+      task.conversation[0]!,
+      {...task.conversation[1]!,creation:{event_id:"local:1",stage:"brief",document_revision:14},
+        payload:{type:"creation.stage",label:"Creation interrupted",status:"yielded",review:false,
+          interruption:{schema_version:1,reason:"execution_lease_lost",request_status:"not_dispatched"}}},
+      {...task.conversation[2]!,creation:{event_id:"local:2",stage:"brief",document_revision:14},
+        payload:{type:"creation.stage",label:"Creation continued",status:"running",review:false}},
+    ]});
+    const log=await screen.findByRole("log");
+    expect(log.textContent).toContain("执行锁");
+    expect(log.textContent).toContain("已继续创作");
+    expect(log.textContent).not.toContain("点击「继续制作」");
+    expect(within(log).queryByRole("alert")).toBeNull();
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it("directs an exhausted quota rate limit to quota recovery without promising a scheduled retry",async()=>{
     const task=detail();
     renderRoute(undefined,{...task,conversation:[task.conversation[0]!,{...task.conversation[1]!,payload:{
@@ -2052,6 +2093,8 @@ describe("TaskSessionRoute", () => {
     const alert=await screen.findByRole("alert");
     expect(alert.textContent).toContain("服务商额度已耗尽");
     expect(alert.textContent).toContain("额度恢复后可从已保存的进度继续");
+    expect(alert.textContent).toContain("规划模型");
+    expect(alert.textContent).toContain("继续制作");
     expect(alert.textContent).not.toMatch(/稍后重试|自动重试|已重试/);
   });
 

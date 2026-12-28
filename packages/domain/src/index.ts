@@ -379,6 +379,9 @@ export {
   providerRateLimitDiagnosticV1Schema, type ProviderRateLimitDiagnosticV1,
   creationModelRateLimitSchema, type CreationModelRateLimit, type ConversationModelRateLimit,
 } from "./model-rate-limit.js";
+export {
+  creationExecutionInterruptionSchema, type CreationExecutionInterruption, type CreationConversationInterruption,
+} from "./creation-interruption.js";
 export { isConversationRecoveryRequest } from "./conversation-recovery-request.js";
 
 export { creationManagementDirectText, hasCreationManagementIntent, isCreationResourceMaintenance, resourceManagementKindPatterns, resourceManagementActionPatterns } from "./resource-management-language.js";

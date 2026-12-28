@@ -6,17 +6,20 @@ use std::time::{Duration, Instant};
 
 pub const MAX_TOTAL_RUNTIME: Duration = Duration::from_secs(10 * 60);
 pub const MAX_IDLE_FRAME_INTERVAL: Duration = Duration::from_secs(2);
+// A long journal refresh can stall the owner's event loop for several seconds.
+// Only an acquired, payload-free execution lock receives this heartbeat window.
+pub const EXECUTION_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_PUBLICATION_MANIFEST_INTERVAL: Duration = Duration::from_secs(30);
 const READ_BUFFER_BYTES: usize = 8 * 1024;
 
 /// Ownership has no operation payload: only a live, ordered owner may retain
 /// its original lock. Once its idle fence expires it can never be renewed.
 pub struct ExecutionLeaseDeadline {
-    idle: Duration,
     state: Mutex<ExecutionLeaseClock>,
 }
 
 struct ExecutionLeaseClock {
+    idle: Duration,
     last_frame: Instant,
     expired: bool,
 }
@@ -27,25 +30,29 @@ impl ExecutionLeaseDeadline {
     }
 
     fn with_idle(idle: Duration) -> Self {
-        Self { idle, state: Mutex::new(ExecutionLeaseClock { last_frame: Instant::now(), expired: false }) }
+        Self { state: Mutex::new(ExecutionLeaseClock { idle, last_frame: Instant::now(), expired: false }) }
     }
 
     pub fn remaining(&self) -> Option<Duration> {
         let mut state = self.state.lock().ok()?;
         if state.expired { return None; }
-        match self.idle.checked_sub(state.last_frame.elapsed()).filter(|value| !value.is_zero()) {
+        match state.idle.checked_sub(state.last_frame.elapsed()).filter(|value| !value.is_zero()) {
             Some(value) => Some(value),
             None => { state.expired = true; None }
         }
     }
 
     /// Called only after decoding an accepted action and verifying the same lock.
-    pub fn accepted_frame(&self) -> bool {
+    pub fn accepted_frame(&self, lock_held: bool) -> bool {
         let Ok(mut state) = self.state.lock() else { return false; };
         let accepted_at = Instant::now();
-        if state.expired || accepted_at.duration_since(state.last_frame) >= self.idle {
+        if state.expired || accepted_at.duration_since(state.last_frame) >= state.idle {
             state.expired = true;
             return false;
+        }
+        // Validate the previous deadline first: a late acquisition cannot extend it.
+        if lock_held {
+            state.idle = EXECUTION_HEARTBEAT_TIMEOUT;
         }
         state.last_frame = accepted_at;
         true
@@ -206,7 +213,7 @@ mod execution_lease_deadline_tests {
         let deadline = ExecutionLeaseDeadline::with_idle(Duration::from_secs(2));
         for _ in 0..3 {
             deadline.state.lock().unwrap().last_frame = Instant::now() - Duration::from_secs(1);
-            assert!(deadline.accepted_frame());
+            assert!(deadline.accepted_frame(false));
             assert!(deadline.remaining().unwrap() > Duration::from_secs(1));
         }
     }
@@ -216,7 +223,7 @@ mod execution_lease_deadline_tests {
         let deadline = ExecutionLeaseDeadline::with_idle(Duration::from_secs(2));
         deadline.state.lock().unwrap().last_frame = Instant::now() - Duration::from_secs(3);
         assert_eq!(deadline.remaining(), None);
-        assert!(!deadline.accepted_frame());
+        assert!(!deadline.accepted_frame(true));
         assert_eq!(deadline.remaining(), None);
     }
 
@@ -224,7 +231,20 @@ mod execution_lease_deadline_tests {
     fn late_acceptance_without_a_watchdog_read_also_fails_closed() {
         let deadline = ExecutionLeaseDeadline::with_idle(Duration::from_secs(2));
         deadline.state.lock().unwrap().last_frame = Instant::now() - Duration::from_secs(3);
-        assert!(!deadline.accepted_frame());
+        assert!(!deadline.accepted_frame(true));
+        assert_eq!(deadline.remaining(), None);
+    }
+
+    #[test]
+    fn only_on_time_acquisition_extends_the_heartbeat_window_and_expiry_is_final() {
+        let deadline = ExecutionLeaseDeadline::new();
+        assert!(deadline.accepted_frame(false));
+        assert!(deadline.remaining().unwrap() <= MAX_IDLE_FRAME_INTERVAL);
+        assert!(deadline.accepted_frame(true));
+        deadline.state.lock().unwrap().last_frame = Instant::now() - Duration::from_secs(6);
+        assert!(deadline.accepted_frame(true));
+        deadline.state.lock().unwrap().last_frame = Instant::now() - EXECUTION_HEARTBEAT_TIMEOUT;
+        assert!(!deadline.accepted_frame(true));
         assert_eq!(deadline.remaining(), None);
     }
 }
@@ -385,7 +405,7 @@ mod buffered_input_tests {
         assert_eq!(queued(&socket), 0);
         lease.state.lock().unwrap().last_frame = Instant::now() - MAX_IDLE_FRAME_INTERVAL;
         assert_eq!(lines.next_line(), Err(GuardError::Timeout));
-        assert!(!lease.accepted_frame());
+        assert!(!lease.accepted_frame(true));
         assert_eq!(lines.next_line(), Err(GuardError::Timeout));
     }
 }

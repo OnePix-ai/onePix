@@ -20,6 +20,27 @@ const id = `task_session_${"a".repeat(26)}`;
 const clock = {
   now: () => new Date("2026-09-07T00:00:00Z")
 };
+it("yields a just-opened successor on execution lease loss without leaving an active cursor", async () => {
+ const root=await mkdtemp(join(tmpdir(),"creation-resume-"));roots.push(root);
+ const store=new persistence.FileCreationSessionStore(root),sessions=new CreationSessionService({store,clock});
+ const journal=new persistence.FileCreationJournalStore(root),admissions=new persistence.FileCreationAdmissionStore(root);
+ await sessions.create({task_session_id:id,scope:"global",document:creationFixture(),execution_policy:{schema_version:1,mode:"interactive"},resource_catalog_revision:0});
+ const state=(await sessions.get(id))!;
+ const input={task_session_id:id,continuation_id:"opening",model_call_limit:5,tool_call_limit:3};
+ const {task_session_id,...limits}=input;
+ await journal.append({schema_version:2,task_session_id,event_id:"start",sequence:0,timestamp:clock.now().toISOString(),
+  document_revision:state.document.revision,stage:state.session.current_stage,payload:{type:"continuation.start",...limits}},null);
+ const lease=new AbortController();
+ const controller=new execution.CreationController({sessions,journal,admissions,clock,
+  kernel:{id:"unused",submit:async()=>{throw Error("No media effect");},lookup:async()=>({status:"unknown"})},
+  runners:{open:async()=>{lease.abort(Error("lease")); throw lease.signal.reason;},
+   executionInterruption:()=>({schema_version:1,reason:"execution_lease_lost",request_status:"not_dispatched"})}});
+ const result=await controller.continue({...input,signal:lease.signal});
+ expect(result).toMatchObject({status:"blocked",reason:"execution_lease_lost"});
+ expect((await journal.readHead(id))?.continuation).toMatchObject({status:"yielded",model_calls:0});
+ expect((await journal.page(id)).items.at(-1)?.payload).toMatchObject({type:"continuation.yield",reason:"execution_lease_lost"});
+});
+
 it("persists an explicit Continue recovery marker once without changing work or original allowance",async()=>{
  const root=await mkdtemp(join(tmpdir(),"manual-recovery-control-"));roots.push(root);
  const store=new persistence.FileCreationSessionStore(root),sessions=new CreationSessionService({store,clock}),journal=new persistence.FileCreationJournalStore(root),admissions=new persistence.FileCreationAdmissionStore(root);

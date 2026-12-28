@@ -130,7 +130,7 @@ import { createCreatorResourceCommands } from "./resources/creator-commands.js";
 import { createSettingsResourceOwners } from "./resources/settings-host.js";
 import { FileSettingsEffectControl } from "./resources/settings-effect-control.js";
 import { createDesktopCreationResourceAccess } from "./resources/creation-access.js";
-import {DesktopCreationRunnerFactory} from "./task-session/creation-runner-factory.js";
+import {creationModelChangeCheck, DesktopCreationRunnerFactory} from "./task-session/creation-runner-factory.js";
 import {createCreationRecoveryChat} from "./task-session/creation-recovery-chat.js";
 import { DesktopCreationEntry } from "./task-session/creation-entry.js";
 import { createHash, randomBytes } from "node:crypto";
@@ -1791,6 +1791,7 @@ const verifyCreationPreviewArtifact=createCreationArtifactVerifier({entry:creati
   retainedStoryboard:(id,ref,signal)=>creationCompositionHost.fullPipeline.verifyRetainedStoryboardArtifact(id,ref,signal),
 });
 const taskSessionService = new CreationTaskSessionService({
+  planningModelChanged: creationModelChangeCheck(agentRoot, agentRuntime.selection),
   projectExists: async id => Boolean(await projectRepository.get(id)),
   ownership:executionOwnership,
   recoveryChat:createCreationRecoveryChat(creationEntry,agentRuntime),

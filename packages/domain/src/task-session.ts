@@ -2,6 +2,7 @@ import { z } from "zod";
 import {taskAgentFileReferenceSchema,taskMessageImagesSchema} from "./task-file-reference.js";
 import {creationProcessSummarySchema} from "./creation-process-summary.js";
 import { conversationModelRateLimitSchema } from "./model-rate-limit.js";
+import { creationConversationInterruptionSchema } from "./creation-interruption.js";
 import { collaborationProgressSchema } from "./collaboration-progress.js";
 import { resourceActivityPayloadSchema } from "./resource-activity.js";
 import { creationStageSchema } from "./creation-policy.js";
@@ -340,6 +341,7 @@ const taskConversationPayloadSchema = z.discriminatedUnion("type", [
     review:z.boolean(),
     summary:creationProcessSummarySchema.optional(),
     rate_limit: conversationModelRateLimitSchema.optional(),
+    interruption: creationConversationInterruptionSchema.optional(),
     collaboration:collaborationProgressSchema.optional(),
   }).strict(),
   z.object({
