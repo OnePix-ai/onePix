@@ -42,6 +42,7 @@ import {ProjectService} from "./internal/main/project-service.js";
 import {ingestProjectAgentDocument} from "./internal/main/project-agent-ingestion.js";
 import {WorkspaceAuthority} from "./internal/main/workspace-authority.js";
 import {WorkspaceHost} from "./internal/main/workspace-host.js";
+import { executeWorkspaceCommand } from "./internal/shared/workspace-bridge.js";
 import {NativeWorkspaceClient} from "./internal/native-fs-guard/workspace-client.js";
 import {NativeFsGuardResolver} from "./internal/native-fs-guard/resolver.js";
 import {NativeFsGuardClient} from "./internal/native-fs-guard/client.js";
@@ -139,7 +140,7 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
    };
    renderer = options.createRenderHost ? await options.createRenderHost(render) : new StandaloneRenderHost(render);
   }
-  return {render:renderer??{render:refuse},credentials:credentials??{resolve:refuse},workspace:{assetAdmission:(request,signal)=>authority.assetAdmission(request,signal),assetDirectoryAdmission:(request,signal)=>authority.assetDirectoryAdmission(request,signal),fileReference:(request,signal)=>references.materialize(request.session_id,request.reference,signal),describe:session=>authority.describe(session),skillGrant:session=>authority.skillGrant(session),execute:(request,signal)=>workspace.execute(request,signal),lookup:(request,signal)=>workspace.lookup(request,signal),sourceRefresh:(request,signal)=>authority.sourceRefresh(request,signal),sourceAdmission:(request,signal)=>authority.sourceAdmission(request,signal)},browser:{open:refuse,read:refuse,find:refuse,follow:refuse,close:refuse,creator:searchPort ? desktopSearchBridge(searchPort).creator : refuse},search:{search:refuse,searchAdmitted:refuse,available:async()=>[]}};
+  return {render:renderer??{render:refuse},credentials:credentials??{resolve:refuse},workspace:{assetAdmission:(request,signal)=>authority.assetAdmission(request,signal),assetDirectoryAdmission:(request,signal)=>authority.assetDirectoryAdmission(request,signal),fileReference:(request,signal)=>references.materialize(request.session_id,request.reference,signal),describe:session=>authority.describe(session),skillGrant:session=>authority.skillGrant(session),execute:(request,signal)=>executeWorkspaceCommand(request.command,()=>workspace.execute(request,signal)),lookup:(request,signal)=>workspace.lookup(request,signal),sourceRefresh:(request,signal)=>authority.sourceRefresh(request,signal),sourceAdmission:(request,signal)=>authority.sourceAdmission(request,signal)},browser:{open:refuse,read:refuse,find:refuse,follow:refuse,close:refuse,creator:searchPort ? desktopSearchBridge(searchPort).creator : refuse},search:{search:refuse,searchAdmitted:refuse,available:async()=>[]}};
  }}).catch(async error => {
   await renderer?.close();
   throw error;

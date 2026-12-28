@@ -1,17 +1,17 @@
 import { randomUUID } from "node:crypto";
-import { boundedWorkspaceMessage, workspaceBridgeRequestSchema, workspaceBridgeResponseSchema, workspaceMessageData, type WorkspaceMessagePort } from "../../shared/workspace-bridge.js";
+import { boundedWorkspaceMessage, isWorkspaceRead, workspaceBridgeRequestSchema, workspaceBridgeResponseSchema, workspaceMessageData, type WorkspaceMessagePort } from "../../shared/workspace-bridge.js";
 import type { WorkspaceHostRequest } from "../../main/workspace-host.js";
 export class WorkspaceBridgeClient {
   #port: WorkspaceMessagePort | undefined;
   #generation: string | undefined;
-  readonly #pending = new Map<string, { resolve(value: unknown): void; reject(error: Error): void; dispose(): void }>();
+  readonly #pending = new Map<string, { readonly read: boolean; resolve(value: unknown): void; reject(error: Error): void; dispose(): void }>();
   readonly #message = (event: unknown) => {
     const value = workspaceMessageData(event), parsed = boundedWorkspaceMessage(value) ? workspaceBridgeResponseSchema.safeParse(value) : undefined;
     if (!parsed?.success || parsed.data.generation_id !== this.#generation) { this.dispose(); return; }
     const response = parsed.data, pending = this.#pending.get(response.request_id);
     if (!pending) { this.dispose(); return; }
     this.#pending.delete(response.request_id); pending.dispose();
-    if (response.status === "completed") pending.resolve(response.result); else pending.reject(Error("workspace_operation_outcome_unknown"));
+    if (response.status === "completed") pending.resolve(response.result); else pending.reject(Error(pending.read ? response.code : "workspace_operation_outcome_unknown"));
   };
   readonly #close = () => this.dispose();
   attach(generation: string, port: WorkspaceMessagePort) { this.dispose(); this.#generation = generation; this.#port = port; port.on("message", this.#message); port.on("close", this.#close); port.start(); }
@@ -33,9 +33,10 @@ export class WorkspaceBridgeClient {
     if (!boundedWorkspaceMessage(request)) return Promise.reject(Error("workspace_request_limit"));
     return new Promise((resolve, reject) => {
       const abort = () => port.postMessage({ schema_version: 1, generation_id, request_id, kind: "cancel" });
-      const timer = setTimeout(() => { this.#pending.delete(request_id); dispose(); reject(Error("workspace_operation_outcome_unknown")); }, 600000);
+      const read = request.kind === "execute" && isWorkspaceRead(request.command);
+      const timer = setTimeout(() => { this.#pending.delete(request_id); dispose(); reject(Error(read ? "workspace_operation_timeout" : "workspace_operation_outcome_unknown")); }, 600000);
       const dispose = () => { clearTimeout(timer); signal.removeEventListener("abort", abort); };
-      this.#pending.set(request_id, { resolve, reject, dispose }); signal.addEventListener("abort", abort, { once: true });
+      this.#pending.set(request_id, { read, resolve, reject, dispose }); signal.addEventListener("abort", abort, { once: true });
       try { port.postMessage(request); } catch { this.#pending.delete(request_id); dispose(); reject(Error("workspace_bridge_unavailable")); }
     });
   }

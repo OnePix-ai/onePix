@@ -410,6 +410,17 @@ describe("ProjectFileService", () => {
     await expect(service.preview({ scope, node_id: original.node_id })).rejects.toBeInstanceOf(ProjectFileServiceError);
   });
 
+  it("reports a confirmed missing workspace path without treating filtered entries as missing", async () => {
+    const { service } = harness();
+    const scope = { kind: "project", project_id: PROJECT_ID } as const;
+    const missing = { scope, relative_path: "missing.txt" };
+    await expect(service.readRelativeText({ ...missing, offset:0, length:16 })).rejects.toMatchObject({code:"PROJECT_FILE_NOT_FOUND"});
+    await expect(service.statRelative(missing)).rejects.toMatchObject({code:"PROJECT_FILE_NOT_FOUND"});
+    await expect(service.searchRelative({ ...missing, query:"", max_entries:4, max_results:1 })).rejects.toMatchObject({code:"PROJECT_FILE_NOT_FOUND"});
+    await symlink(join(globalRoot, "brief.txt"), join(projectRoot, "linked.txt"));
+    await expect(service.readRelativeText({scope,relative_path:"linked.txt",offset:0,length:16})).rejects.toMatchObject({code:"PROJECT_FILE_UNAVAILABLE"});
+  });
+
   it("rejects private, escaping, linked and oversized relative reads", async () => {
     const { service } = harness();
     const scope = { kind: "project", project_id: PROJECT_ID } as const;

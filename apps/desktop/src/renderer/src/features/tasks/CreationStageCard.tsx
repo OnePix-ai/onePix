@@ -65,7 +65,9 @@ export function CreationStageCard({payload,stage,revision,attempts,partialSeries
   budget:format.format(budget.input_budget_tokens),source:t(`contextBudget.source.${budget.source}`),
  }):undefined;
  const label=Object.hasOwn(creationStageLabels,payload.label)?creationStageLabels[payload.label]:undefined;
- const title=limit?.title ?? (liveStep&&payload.label==="Model request started"?t("creation.process.model.thinking"):
+ const failure=payload.workspace_failure ?? payload.history_failure;
+ const title=limit?.title ?? (failure?t(`creation.failure.${failure}`):
+  liveStep&&payload.label==="Model request started"?t("creation.process.model.thinking"):
   partialSeriesAudio&&payload.label==="Creation finished"?t("creation.series.delivery.audioPending"):
   summary?.disposition?t(`creation.process.disposition.${summary.disposition}`):label?t(label):payload.label);
  return <section className="creation-stage-card creation-process-card" data-stage-status={payload.status}>

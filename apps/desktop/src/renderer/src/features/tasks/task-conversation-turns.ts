@@ -25,6 +25,36 @@ export interface TaskConversationPlanLink {
 
 export interface TaskConversationReply extends Omit<ReplyPayload, "type"> {}
 
+/** The same pause can use a legacy process notice or the newer no-progress notice. */
+export function recoveryPause(notice: Pick<TaskConversationNotice, "notice" | "code">) {
+  if (notice.notice !== "creation_no_progress" && notice.notice !== "process_unavailable") return;
+  switch (notice.code) {
+    case "recovery_exhausted":
+      return {title:"creation.process.flow.recoveryExhausted", guidance:"taskSession.notice.recoveryExhausted"} as const;
+    case "recovery_not_allowed":
+      return {title:"creation.process.flow.attention", guidance:"taskSession.notice.recoveryNotAllowed"} as const;
+    case "repeated_success_no_progress":
+      return {title:"creation.process.flow.noProgress", guidance:"taskSession.notice.creation_no_progress"} as const;
+  }
+}
+
+/** Hide only the exact synthetic reply beside its failed operation. Keep both
+ * events in the turn so that timing and original diagnostics stay intact. */
+export function isFailureReceiptEcho(items: readonly TaskConversationEventV1[], index: number): boolean {
+  const reply = items[index], previous = items[index - 1];
+  if (reply?.payload.type !== "assistant.reply" || reply.payload.decision !== "continue" || reply.payload.previews?.length ||
+      previous?.payload.type !== "creation.stage" || previous.payload.status !== "failed" ||
+      previous.creation?.stage !== reply.creation?.stage ||
+      previous.creation?.document_revision !== reply.creation?.document_revision) return false;
+  const {summary,workspace_failure,history_failure} = previous.payload;
+  const reason = summary?.tool === "creation.history.read" ? history_failure :
+    summary?.tool?.startsWith("workspace.") ? workspace_failure : undefined;
+  if (!reason) return false;
+  return reply.payload.message === `Action failed: ${JSON.stringify({reason})}` ||
+    (reason === "history_offset_not_utf8_boundary" &&
+      reply.payload.message === 'Action failed: {"reason":"The encoded data was not valid for encoding utf-8"}');
+}
+
 export interface TaskConversationUser extends Omit<UserPayload, "type"> {
   readonly eventId?: string;
   readonly sequence: number;

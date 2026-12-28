@@ -6,6 +6,7 @@ import { workspaceCommandSchema, workspaceDirectoryGrantSchema, workspaceGrantAl
 import type { FileWorkspaceOperationStore, TaskResourceStore } from "@onepix/persistence";
 import type { WorkspaceFileScopeV1 } from "@onepix/contracts";
 import type { ProjectFileService } from "./project-file-service.js";
+import { isWorkspaceRead, workspaceReadFailureCode } from "../shared/workspace-bridge.js";
 
 export interface WorkspaceHostRequest {
   readonly session_id: string;
@@ -201,7 +202,13 @@ export class WorkspaceHost {
       try {
         const current = await this.#binding(request, recoveringImport ? "resume-import" : "commit", signal);
         if (current.admission_sha256 !== admission_sha256 || canonicalCreationValue(current.native) !== canonicalCreationValue(native)) throw Error("changed");
-      } catch { throw Error("workspace_authority_changed"); }
+      } catch (error) {
+        if (isWorkspaceRead(command)) {
+          const code = workspaceReadFailureCode(error);
+          if (code !== "workspace_operation_outcome_unknown") throw Error(code);
+        }
+        throw Error("workspace_authority_changed");
+      }
     };
     if(!["list","stat","read","search","import"].includes(command.operation)){
       const previous=await this.dependencies.native.lookup(native,signal);

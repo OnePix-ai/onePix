@@ -3932,6 +3932,11 @@ it.each(["quota","cancelled","execution_lease_lost"] as const)("rebinds an expli
   const current = (await entry.journal.readHead(id))!.continuation!;
   expect(current.continuation_id).not.toBe(before.continuation_id);
   expect(current).toEqual({...before,status:"active",continuation_id:current.continuation_id});
+  const successor = (await entry.journal.page(id,{limit:100})).items.find(event =>
+    event.payload.type==="continuation.start" && event.payload.continuation_id===current.continuation_id);
+  expect(successor?.payload).toMatchObject({
+    quota_from_continuation_id:before.continuation_id, active_time_policy:before.execution_time!.policy,
+  });
   expect(resume).toHaveBeenCalledWith(expect.objectContaining({continuation_id:current.continuation_id}));
   if(stop!=="cancelled")expect(changedModel).toHaveBeenCalledWith(expect.objectContaining({
     task_session_id:id,continuation_id:before.continuation_id,original_owner_digest:original!.identity_digest,

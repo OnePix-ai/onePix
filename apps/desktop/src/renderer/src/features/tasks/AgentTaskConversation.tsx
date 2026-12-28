@@ -53,7 +53,9 @@ import { agentDiagnosticFailureLabel } from "./agent-failure-format.js";
 import { formatTaskConversationFailure } from "./task-failure-format.js";
 import { formatModelRateLimit } from "./model-rate-limit.js";
 import {
+  isFailureReceiptEcho,
   projectTaskConversation,
+  recoveryPause,
   type TaskConversationActivity,
   type TaskConversationFailure,
   type TaskConversationTurn,
@@ -698,12 +700,13 @@ export function AgentTaskConversation({
           const queuedMessage = turn.user.eventId === undefined ? undefined : queueByEvent.get(turn.user.eventId);
           const planningNotice=turn.items.findLast(item=>item.payload.type==="system.notice"&&item.payload.notice==="planning_failed");
           const showPlanningStatus=planningNotice!==undefined&&(turn.items.findLast(item=>item.payload.type==="assistant.reply")?.sequence??-1)<planningNotice.sequence;
-          const otherNotices=turn.notices.filter(notice=>notice.notice!=="planning_failed");
+          const otherNotices=turn.notices.filter(notice=>notice.notice!=="planning_failed" && !recoveryPause(notice));
           const transientReply = !turn.user.recoveryControl && streamingReply?.turnSequence === turn.user.sequence
             ? streamingReply
             : undefined;
           const summarized = summarizedPauseSteps(turn.items);
-          const visibleItems = turn.items.filter(item => {
+          const visibleItems = turn.items.filter((item, itemIndex) => {
+            if (isFailureReceiptEcho(turn.items,itemIndex)) return false;
             if (isCollaborationProgress(item.payload)) return collaborations.panels.has(item.event_id);
             const group = operations.get(item.event_id);
             return !summarized.has(group?.current.event_id ?? item.event_id) && (!group || group.first.event_id === item.event_id);
@@ -713,7 +716,8 @@ export function AgentTaskConversation({
             !seriesQueue.some(message => message.status === "queued");
           const activeStep = latest && active && tail?.payload.type === "creation.stage" && tail.payload.status === "running"
             ? tail.event_id : undefined;
-          const showAssistant = visibleItems.some(item=>item.payload.type==="creation.stage" || item.payload.type==="resource.activity") || turn.activities.length > 0 || turn.reply !== undefined ||
+          const showAssistant = visibleItems.some(item=>item.payload.type==="creation.stage" || item.payload.type==="resource.activity" ||
+            item.payload.type==="system.notice" && recoveryPause(item.payload)) || turn.activities.length > 0 || turn.reply !== undefined ||
             turn.failure !== undefined || otherNotices.length > 0 || transientReply !== undefined ||
             (latest && active);
           return (
@@ -755,6 +759,14 @@ export function AgentTaskConversation({
                       }
                       const group=operations.get(first.event_id),item=group?.current??first;
                       const payload=item.payload;
+                      // Continue can reuse the same user turn. Never move an old pause past the resumed work.
+                      if (payload.type==="system.notice") {
+                        const pause = recoveryPause(payload);
+                        if (!pause) return null;
+                        const current = allowRecoveryPrompt && tail?.event_id===item.event_id;
+                        if (payload.rate_limit) return <RateLimitPause key={item.event_id} limit={payload.rate_limit} allowRecoveryPrompt={current}/>;
+                        return current ? <p key={item.event_id} role="alert">{t(pause.guidance)} (<code>{payload.code}</code>)</p> : null;
+                      }
                       const panel=collaborations.panels.get(first.event_id);
                       if(panel) return <CollaborationCard key={first.event_id} panel={panel} byAction={collaborations.byAction}
                         active={latest && active || detail.conversation_next_cursor!==undefined}
@@ -788,10 +800,7 @@ export function AgentTaskConversation({
                         compaction={notice.code==="context_compaction_failed"} allowRecoveryPrompt={allowRecoveryPrompt} />
                     ) : (
                       <p key={`${notice.notice}:${String(noticeIndex)}`} role="alert">
-                        {notice.code === "recovery_exhausted" &&
-                          (notice.notice === "creation_no_progress" || notice.notice === "process_unavailable")
-                          ? t("taskSession.notice.recoveryExhausted")
-                          : t(`taskSession.notice.${notice.notice}`)}
+                        {t(`taskSession.notice.${notice.notice}`)}
                         {notice.code === undefined ? null : <> (<code>{notice.code}</code>)</>}
                       </p>
                     ))}

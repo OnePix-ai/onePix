@@ -16,10 +16,16 @@ export function creationOperationOutcome(status: Status, output: unknown, tool: 
   const category = result?.status === "failed" && typeof error?.code === "string" &&
     ["PROVIDER_REJECTED", "AUTH_FAILED", "PROVIDER_RATE_LIMITED", "PROVIDER_TRANSIENT"].includes(error.code)
     ? record(error?.provider_rejection)?.category : undefined;
+  // A planner cannot repair an inconsistent grant or establish a missing receipt by retrying.
+  // A missing file can be located again, and a timed-out read can use the normal bounded recovery.
+  const workspaceBlocked = status === "failed" && tool.startsWith("workspace.") &&
+    (result?.reason === "workspace_time_binding_mismatch" || result?.reason === "workspace_not_authorized" ||
+      result?.reason === "workspace_operation_outcome_unknown");
   let disposition: Disposition | undefined;
   if (status === "unknown") disposition = "check_original";
   else if (status === "failed") {
-    if (tool === "web.search" && codes.includes("research_search_result_unavailable")) disposition = "search_result_unavailable";
+    if (workspaceBlocked) disposition = "requires_attention";
+    else if (tool === "web.search" && codes.includes("research_search_result_unavailable")) disposition = "search_result_unavailable";
     else if (tool.startsWith("browser.") && codes.includes("research_browser_session_unavailable")) disposition = "browser_unavailable";
     else if (codes.includes("QUOTA_EXCEEDED") || category === "quota") disposition = "provider_quota_exceeded";
     else if (codes.includes("AUTHENTICATION_FAILED") || codes.includes("AUTH_FAILED")) disposition = "provider_authentication_failed";
@@ -33,5 +39,5 @@ export function creationOperationOutcome(status: Status, output: unknown, tool: 
   }
   const requiresUserAction = disposition === "provider_quota_exceeded" || disposition === "provider_authentication_failed" ||
     disposition === "provider_permission_denied" || disposition === "provider_configuration_invalid";
-  return { disposition, deniesRetry: receiptDeniesRetry || requiresUserAction };
+  return { disposition, deniesRetry: workspaceBlocked || receiptDeniesRetry || requiresUserAction };
 }

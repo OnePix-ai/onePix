@@ -911,6 +911,7 @@ export class CreationTaskSessionService {
       sequence:head.event_count, timestamp:this.dependencies.clock.now().toISOString(),
       document_revision:state.document.revision, stage:state.session.current_stage,
       payload:{type:"continuation.start",continuation_id:successorId,quota_from_continuation_id:predecessor.continuation_id,
+        ...(predecessor.execution_time ? {active_time_policy:predecessor.execution_time.policy} : {}),
         model_call_limit:predecessor.model_call_limit,tool_call_limit:predecessor.tool_call_limit},
     }),head.revision)).head;
   }

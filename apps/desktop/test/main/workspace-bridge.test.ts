@@ -1,8 +1,57 @@
 import { EventEmitter } from "node:events";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { WorkspaceBridgeHost } from "../../src/main/workspace-bridge-host.js";
 import { WorkspaceBridgeClient } from "../../src/utility/agent/workspace-client.js";
+import { executeWorkspaceCommand, workspaceBridgeResponseSchema } from "../../src/shared/workspace-bridge.js";
 class Port extends EventEmitter { peer?: Port; closed = false; start() {} close() { this.closed = true; this.emit("close"); } postMessage(data: unknown) { queueMicrotask(() => this.peer?.emit("message", { data })); } }
+const read = {schema_version:1, root_id:"root_global", operation:"read", path:"第二集.md", offset:0, length:262144};
+const write = {schema_version:1, root_id:"root_global", operation:"write", path:"brief.txt", text:"test", expected_sha256:null};
+const session = {session_id:"task_session_01k00000000000000000000000",action_id:"action_abc"};
+it.each([
+  [read, Error("workspace_time_binding_mismatch"), "workspace_time_binding_mismatch"],
+  [read, Error("workspace_not_authorized"), "workspace_not_authorized"],
+  [read, Object.assign(Error("/private/sample"), {code:"EACCES"}), "workspace_not_authorized"],
+  [read, Object.assign(Error("/private/sample"), {code:"PROJECT_FILE_NOT_FOUND"}), "workspace_file_not_found"],
+  [read, Error("workspace_time_expired"), "workspace_operation_timeout"],
+  [read, Error("workspace_time_binding_mismatch: /private/sample"), "workspace_operation_outcome_unknown"],
+  [read, Object.assign(Error("/private/sample"), {code:"ENOENT"}), "workspace_operation_outcome_unknown"],
+  [write, Error("workspace_not_authorized"), "workspace_operation_outcome_unknown"],
+  [write, Error("workspace_time_expired"), "workspace_operation_outcome_unknown"],
+] as const)("returns only the same safe error code over the bridge and standalone (%#)", async (command, failure, code) => {
+  const first = new Port(), second = new Port(); first.peer = second; second.peer = first;
+  const execute = async () => { throw failure; };
+  const host = new WorkspaceBridgeHost({execute, lookup:async()=>({}), describe:async()=>({}), skillGrant:async()=>({})}, "generation_abc");
+  host.attach(first);
+  const client = new WorkspaceBridgeClient(); client.attach("generation_abc",second);
+  const sent = vi.spyOn(first,"postMessage");
+  const request = {...session, command};
+  const signal = new AbortController().signal;
+  try {
+    await expect(client.execute(request, signal)).rejects.toMatchObject({message:code});
+    expect(sent.mock.calls[0]?.[0]).toMatchObject({status:"failed",code});
+    expect(JSON.stringify(sent.mock.calls)).not.toContain("/private/");
+    await expect(executeWorkspaceCommand(command, execute)).rejects.toMatchObject({message:code});
+  } finally { client.dispose(); host.dispose(); }
+});
+
+it("rejects extra details or unexpected error codes in a failed bridge response", () => {
+  const envelope = {schema_version:1,generation_id:"gen",request_id:"op",status:"failed"};
+  expect(workspaceBridgeResponseSchema.safeParse({...envelope,code:"workspace_file_not_found"}).success).toBe(true);
+  expect(workspaceBridgeResponseSchema.safeParse({...envelope,code:"workspace_file_not_found",message:"/private/brief"}).success).toBe(false);
+  expect(workspaceBridgeResponseSchema.safeParse({...envelope,code:"workspace_other"}).success).toBe(false);
+});
+
+it.each([[read,"workspace_operation_timeout"],[write,"workspace_operation_outcome_unknown"]] as const)(
+  "only classifies an expired read bridge as a timeout (%#)", async (command,code) => {
+    vi.useFakeTimers();
+    const client = new WorkspaceBridgeClient();
+    client.attach("generation_abc",new Port());
+    try {
+      const result = expect(client.execute({...session,command},new AbortController().signal)).rejects.toMatchObject({message:code});
+      await Promise.all([result, vi.advanceTimersByTimeAsync(600000)]);
+    } finally {client.dispose(); vi.useRealTimers();}
+  },
+);
 it("materializes selected creation file content through the owned native bridge",async()=>{
  const first=new Port(),second=new Port();first.peer=second;second.peer=first;
  const reference={schema_version:1 as const,id:`agent_file_${"a".repeat(32)}`,digest:"a".repeat(64),display_name:"剧本.md",kind:"text" as const,scope:{kind:"global" as const}};

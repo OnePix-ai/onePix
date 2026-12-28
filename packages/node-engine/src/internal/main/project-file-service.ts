@@ -62,6 +62,7 @@ const MAX_AGENT_DOCUMENT_BYTES = 262_144;
 
 type ErrorCode =
   | "PROJECT_FILE_INVALID_NODE"
+  | "PROJECT_FILE_NOT_FOUND"
   | "PROJECT_FILE_SCAN_LIMIT"
   | "PROJECT_FILE_UNAVAILABLE";
 
@@ -446,7 +447,7 @@ export class ProjectFileService {
       request.signal?.throwIfAborted();
       const maxBytes = request.max_bytes ?? 1073741824;
       if (!Number.isSafeInteger(maxBytes) || maxBytes < 0 || maxBytes > 1073741824) throw unavailable();
-      const { root, node } = await this.#relativeNode(request.scope, request.relative_path);
+      const { root, node } = await this.#relativeNode(request.scope, request.relative_path, true);
       request.signal?.throwIfAborted();
       if (node.kind === "directory") {
         await this.#assertDirectory(node, root);
@@ -488,7 +489,7 @@ export class ProjectFileService {
       request.signal?.throwIfAborted();
       const maxBytes = request.max_bytes ?? 1073741824;
       if (!Number.isSafeInteger(maxBytes) || maxBytes < 0 || maxBytes > 1073741824) throw unavailable();
-      const { root, node } = await this.#relativeNode(request.scope, request.relative_path);
+      const { root, node } = await this.#relativeNode(request.scope, request.relative_path, true);
       request.signal?.throwIfAborted();
       if (node.kind !== "file") throw unavailable();
       const opened = await this.#openNode(node, root, maxBytes, request.signal);
@@ -545,7 +546,7 @@ export class ProjectFileService {
       this.#synchronizeScope(root);
       let parent: DirectoryGrant = { identity: root.identity,nativeIdentity:root.nativeIdentity, relativePath: null };
       if (request.relative_path !== "") {
-        const resolved = await this.#relativeNode(scope, request.relative_path);
+        const resolved = await this.#relativeNode(scope, request.relative_path, true);
         if (!sameRoot(root, resolved.root) || resolved.node.kind !== "directory") throw unavailable();
         parent = { identity: resolved.node.identity,nativeIdentity:resolved.node.nativeIdentity, relativePath: resolved.node.relativePath };
       }
@@ -1987,5 +1988,6 @@ function unavailable(): ProjectFileServiceError {
 }
 
 function closed(error: unknown): ProjectFileServiceError {
+  if (error instanceof SourcePathMissing) return new ProjectFileServiceError("PROJECT_FILE_NOT_FOUND");
   return error instanceof ProjectFileServiceError ? error : unavailable();
 }

@@ -1,5 +1,6 @@
 import {z} from "zod";
 const count=z.number().int().safe().nonnegative();
+export const historyReadFailureSchema=z.enum(["history_offset_not_utf8_boundary","history_offset_out_of_range"]);
 export const creationOperationDispositionSchema=z.enum([
  "not_sent","check_original","search_result_unavailable","browser_unavailable",
  "provider_quota_exceeded","provider_authentication_failed","provider_permission_denied","provider_configuration_invalid","provider_rate_limited",

@@ -11,7 +11,7 @@ import { creationStageLabels } from "./CreationStageCard.js";
 import { formatModelRateLimit } from "./model-rate-limit.js";
 import { formatCreationInterruption } from "./creation-interruption.js";
 import { reportFacts, reportTitle } from "./CollaborationCard.js";
-import type { TaskConversationTurn } from "./task-conversation-turns.js";
+import { isFailureReceiptEcho, recoveryPause, type TaskConversationTurn } from "./task-conversation-turns.js";
 import "./conversation-trace.css";
 
 export function useConversationTrace(detail: TaskSessionDetailViewV1, history: OnePixApi["history"]) {
@@ -105,6 +105,8 @@ function describe(event: Entry,t:T) {
     case "assistant.reply": return t("conversation.trace.assistant");
     case "creation.stage": {
       if (event.collaboration) return reportTitle(event.collaboration,t);
+      const failure = event.workspace_failure ?? event.history_failure;
+      if (failure) return t(`creation.failure.${failure}`);
       const label=event.label && creationStageLabels[event.label];
       return label ? t(label) : t("conversation.trace.event");
     }
@@ -113,7 +115,7 @@ function describe(event: Entry,t:T) {
     case "run.linked": return t("conversation.trace.run");
     case "plan.linked": return t("conversation.trace.plan");
     case "assistant.failure": return event.code;
-    case "system.notice": return t(`taskSession.notice.${event.notice}`);
+    case "system.notice": return t(recoveryPause(event)?.title ?? `taskSession.notice.${event.notice}`);
   }
 }
 
@@ -500,7 +502,8 @@ export function TurnActions({turn,session}: {turn:TaskConversationTurn; session:
   const [open,setOpen] = useState(false);
   const trace = useMemo(()=>conversationTrace({task_session_id:session,
     conversation:turn.opening ? [turn.opening,...turn.items] : turn.items}),[session,turn.opening,turn.items]);
-  const messages = turn.items.flatMap(({payload})=>payload.type==="assistant.reply" ? [payload.message] : []);
+  const messages = turn.items.flatMap(({payload},index)=>payload.type==="assistant.reply" &&
+    !isFailureReceiptEcho(turn.items,index) ? [payload.message] : []);
   const sent = turn.items.findLast(item=>item.payload.type==="assistant.reply")?.timestamp;
   const inspect = t("conversation.trace.openTurn");
   if (!messages.length && !trace.events.length) return null;

@@ -16,6 +16,30 @@ const command = { schema_version: 1, root_id: "root_global", operation: "write",
 const request = { session_id: "creation_abc", action_id: "action_abc", command };
 
 describe("WorkspaceHost trusted admission", () => {
+  it.each([
+    ["workspace_time_binding_mismatch", "workspace_time_binding_mismatch"],
+    ["workspace_not_authorized", "workspace_not_authorized"],
+    ["workspace_time_expired", "workspace_operation_timeout"],
+    ["workspace_time_expired /private/path", "workspace_authority_changed"],
+  ])("fails closed if a read loses authority after file access (%s)", async (failure, code) => {
+    const owner = original();
+    let reads = 0;
+    const host = new WorkspaceHost({
+      evidence: evidence(), now: () => Date.parse("2026-09-12T09:00:00Z"),
+      authenticate: async (_request, phase) => {
+        if (phase === "commit") throw Error(failure);
+        return owner;
+      },
+      files: {
+        workspaceRoot: async () => ({canonical:"/actual/global", root_identity:owner.grant.root_identity, revision:0}),
+        readRelativeText: async () => { reads++; return {text:"unconfirmed"}; },
+      } as never,
+      native: {} as never,
+    });
+    const read = {schema_version:1, root_id:"root_global", operation:"read", path:"brief.md", offset:0, length:16};
+    await expect(host.execute({...request,command:read},new AbortController().signal)).rejects.toMatchObject({message:code});
+    expect(reads).toBe(1);
+  });
   it("rejects ordinary mutations of managed output and its directories before native dispatch", async () => {
     const owner = original();
     owner.grant.writable_prefixes = [""];

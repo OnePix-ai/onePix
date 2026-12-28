@@ -56,9 +56,10 @@ async function fixture(phase:"working"|"awaiting_review"|"completed"="working",i
  const model=creationModelFixture({capabilities:{structured_json:true,native_tool_calls:false,vision:false},fitsContext:()=>true,decide:async()=>{throw Error("No model dispatch in authority unit");}}),lease=(await model.runtime.beginCreation())!;
  await new FileCreationModelPinStore({root,modelSchema:creationModelIdentitySchema}).save({schema_version:1,task_session_id:id,continuation_id:"current",original_owner_digest:execution.identity_digest,created_at:initialTime,model:lease.identity});lease.release();
  const commandAction=(tool:string,input:unknown,proofs:unknown[]=[],conversation_id?:string)=>{
-  const request=append({type:"model.request",continuation_id:"current",...(conversation_id?{conversation_id}:{}),resource_catalog:catalogFixture(),applied_resources:proofs});
-  const decision=append({type:"model.decision",continuation_id:"current",...(conversation_id?{conversation_id}:{}),request_event_id:request.event_id,decision:{schema_version:2,type:"command",assistant_message:"Read requested state",tool:{id:tool,version:"1.0.0"},input}});
-  return append({type:"action.intent",continuation_id:"current",...(conversation_id?{conversation_id}:{}),decision_event_id:decision.event_id,operation_id:`op_${events.length}`});
+  const continuation_id=head!.continuation!.continuation_id;
+  const request=append({type:"model.request",continuation_id,...(conversation_id?{conversation_id}:{}),resource_catalog:catalogFixture(),applied_resources:proofs});
+  const decision=append({type:"model.decision",continuation_id,...(conversation_id?{conversation_id}:{}),request_event_id:request.event_id,decision:{schema_version:2,type:"command",assistant_message:"Read requested state",tool:{id:tool,version:"1.0.0"},input}});
+  return append({type:"action.intent",continuation_id,...(conversation_id?{conversation_id}:{}),decision_event_id:decision.event_id,operation_id:`op_${events.length}`});
  };
  let trial:typeof copy.trial|undefined;
  if(withTrial){
@@ -420,6 +421,75 @@ it.each(["matching","missing-proof","foreign-owner","foreign-receipt","revoked",
 
 
 // Real authority/reducer, controlled persistence ports: no workspace mutation or invented completion receipt.
+async function inheritedTimeFixture(explicitPolicy=false) {
+ const f=await fixture("working",true);
+ const policy=f.execution.local_tool_policy;
+ if(policy?.schema_version!==2)throw Error("Expected a time ledger");
+ const first=f.append({type:"model.request",continuation_id:"current",resource_catalog:catalogFixture(),applied_resources:[]});
+ f.append({type:"execution.time.reserve",continuation_id:"current",call_event_id:first.event_id,kind:"model",reserved_ms:10000});
+ f.append({type:"execution.time.settle",continuation_id:"current",call_event_id:first.event_id,elapsed_ms:2345});
+ f.append({type:"model.failure",continuation_id:"current",request_event_id:first.event_id,message:"Planner quota exhausted"});
+ f.append({type:"continuation.cancel",continuation_id:"current",reason:"cancelled"});
+ const limits={model_call_limit:8,tool_call_limit:8};
+ f.append({type:"continuation.start",continuation_id:"switched",quota_from_continuation_id:"current",...limits});
+ f.append({type:"continuation.yield",continuation_id:"switched",reason:"execution_interrupted"});
+ const continuation_id="resumed";
+ const start=f.append({type:"continuation.start",continuation_id,quota_from_continuation_id:"switched",...limits,
+   ...(explicitPolicy?{active_time_policy:policy.active_time}:{})});
+ const command={schema_version:1,root_id:f.owner.root_id,operation:"read",path:"brief.txt",offset:0,length:4};
+ const raw=f.commandAction("workspace.read",command);
+ if(raw.payload.type!=="action.intent")throw Error("Missing read");
+ const action={...raw,payload:raw.payload};
+ f.append({type:"execution.time.reserve",continuation_id,call_event_id:action.event_id,kind:"tool",reserved_ms:60000});
+ return {...f,action,start,request:{session_id:id,action_id:action.event_id,command},continuation_id,limits};
+}
+it.each([false,true])("preserves the read deadline and previous charges across inherited planners (explicit policy %s)",async explicit=>{
+ const f=await inheritedTimeFixture(explicit),signal=new AbortController().signal;
+ const before=structuredClone(f.head()),history=structuredClone(f.events),authority=f.authority();
+ expect(before.continuation).toMatchObject({model_calls:2,tool_calls:1,execution_time:{charged_ms:62345}});
+ const binding=await authority.authenticate(f.request,"execute",signal);
+ expect(binding.grant.expires_at).toBe("2026-10-07T00:01:00.000Z");
+ expect(await authority.authenticate(f.request,"commit",signal)).toEqual(binding);
+ f.owner.revoked=true;
+ await expect(authority.authenticate(f.request,"execute",signal)).rejects.toThrow("workspace_not_authorized");
+ f.owner.revoked=false;
+ f.setNow(Date.parse(initialTime)+60000);
+ await expect(authority.authenticate(f.request,"execute",signal)).rejects.toThrow("workspace_time_expired");
+ expect(f.head()).toEqual(before);
+ expect(f.events).toEqual(history);
+ const {continuation_id,action}=f;
+ f.append({type:"execution.time.settle",continuation_id,call_event_id:action.event_id,elapsed_ms:3000});
+ f.append({type:"action.observation",continuation_id,action_event_id:action.event_id,operation_id:action.payload.operation_id,status:"succeeded",output:{text:"read"}});
+ f.append({type:"assistant.response",continuation_id,decision_event_id:action.payload.decision_event_id,text:"Read complete",verified_previews:[]});
+ f.append({type:"continuation.finish",continuation_id,reason:"done"});
+ f.append({type:"continuation.start",continuation_id:"later",...f.limits});
+ expect(await authority.authenticate(f.request,"lookup",signal)).toEqual(binding);
+ await expect(authority.authenticate(f.request,"execute",signal)).rejects.toThrow("workspace_action_stale");
+});
+it.each([false,true])("rejects broken inherited planning chains even when a live ledger still has a matching policy (explicit policy %s)",async explicit=>{
+ const f=await inheritedTimeFixture(explicit);
+ for (const defect of ["unknown","skip","different-policy","different-limits","missing-policy","foreign","forged","reset","intent","detached"] as const) {
+  const events=structuredClone(f.events);
+  const [original,switched,start]=events.filter(e=>e.payload.type==="continuation.start");
+  if(original?.payload.type!=="continuation.start"||switched?.payload.type!=="continuation.start"||
+     start?.payload.type!=="continuation.start"||!original.payload.active_time_policy)throw Error("Missing starts");
+  if(defect==="unknown")switched.payload.quota_from_continuation_id="stranger";
+  if(defect==="skip")start.payload.quota_from_continuation_id="current";
+  if(defect==="different-policy")switched.payload.active_time_policy={...original.payload.active_time_policy,max_dispatch_ms:30000};
+  if(defect==="different-limits")switched.payload.tool_call_limit=9;
+  if(defect==="missing-policy")delete original.payload.active_time_policy;
+  if(defect==="foreign")switched.task_session_id=`task_session_${"x".repeat(26)}`;
+  if(defect==="reset")delete switched.payload.quota_from_continuation_id;
+  if(defect==="intent")events[start.sequence-1]!.payload={type:"control.notice",text:"Creation intent grant: other"};
+  const presented=structuredClone(start);
+  if(defect==="forged")presented.event_id="other";
+  if(defect==="detached" && presented.payload.type==="continuation.start"){
+   delete presented.payload.quota_from_continuation_id;
+   presented.payload.active_time_policy=original.payload.active_time_policy;
+  }
+  expect(()=>workspaceActionExpiresAt(f.execution,presented,f.action,events,f.head(),"execute",f.now()),defect).toThrow();
+ }
+});
 async function historicalTimeFixture(outcome:"settled"|"retained"="settled",legacy=false){
  const f=await fixture("working",false,false,legacy);
  const command={schema_version:1,root_id:f.owner.root_id,operation:"read",path:"brief.txt",offset:0,length:4};

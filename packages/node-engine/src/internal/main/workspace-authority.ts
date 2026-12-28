@@ -22,6 +22,37 @@ type Phase = "execute" | "commit" | "lookup" | "resume-import";
 type Action = CreationJournalEventV2 & { payload: Extract<CreationJournalEventV2["payload"], { type: "action.intent" }> };
 type AssetAdmissionRequest={session_id:string;action_id:string;preflight_only?:true;command:AssetWorkspaceCommandV1;read_version?:AssetVersionRefV1|undefined};
 interface AssetAdmissionMemory {admission:AssetWorkspaceAdmissionV1;head_digest:string;state_digest:string;owner_digest:string;expires_at:number;execution:CreationInitializationV2|CreationAdmissionV2|CreationIntentGrantV2;pin:{key:{task_session_id:TaskSessionId;continuation_id:string;original_owner_digest:string};digest:string}|null;}
+/** A planner handoff inherits the entire ledger. Older starts carry only its
+ * predecessor ID. The journal visitor has already replayed all transitions and
+ * checked the head, so walk the same events without opening the journal again.
+ * A later intent grant, a skipped planner or a different policy breaks the chain. */
+function matchesWorkspaceTimePolicy(
+  start: CreationJournalEventV2,
+  events: readonly CreationJournalEventV2[],
+  policy: import("@onepix/agent-contracts").CreationExecutionTimePolicy,
+) {
+  const run = start.payload;
+  if (run.type !== "continuation.start") return false;
+  const expected = canonicalCreationValue(policy);
+  const recorded = events[start.sequence];
+  if (!recorded || canonicalCreationValue(recorded) !== canonicalCreationValue(start)) return false;
+  const seen = new Set<string>();
+  let id = run.continuation_id;
+  for (let index = start.sequence; index >= 0; index--) {
+    const event = events[index];
+    if (!event || event.sequence !== index || event.task_session_id !== start.task_session_id) return false;
+    const p = event.payload;
+    if (p.type === "control.notice" && p.text.startsWith("Creation intent grant: ")) return false;
+    if (p.type !== "continuation.start") continue;
+    if (p.continuation_id !== id || seen.has(id) || p.tool_call_limit !== run.tool_call_limit ||
+        p.model_call_limit !== run.model_call_limit ||
+        (p.active_time_policy && canonicalCreationValue(p.active_time_policy) !== expected)) return false;
+    if (!p.quota_from_continuation_id) return !!p.active_time_policy;
+    seen.add(id);
+    id = p.quota_from_continuation_id;
+  }
+  return false;
+}
 /** A v2 grant uses the already charged original dispatch; lookup never renews it. */
 export function workspaceActionExpiresAt(original: CreationInitializationV2 | CreationAdmissionV2 | CreationIntentGrantV2, start: CreationJournalEventV2, action: Action, events: readonly CreationJournalEventV2[], head: CreationJournalHeadV2 | undefined, phase: Phase | "resume-adoption", now: number): string {
   const policy = original.local_tool_policy;
@@ -57,7 +88,7 @@ export function workspaceActionExpiresAt(original: CreationInitializationV2 | Cr
   const reserve = reserves[0], payload = reserve?.payload;
   const reservations = time?.reservations.filter(item => item.call_event_id === action.event_id) ?? [], reservation = reservations[0];
   if (start.payload.type !== "continuation.start" || start.payload.continuation_id !== action.payload.continuation_id || continuation?.continuation_id !== action.payload.continuation_id ||
-      !time || !start.payload.active_time_policy || canonicalCreationValue(start.payload.active_time_policy) !== canonicalCreationValue(policy.active_time) || canonicalCreationValue(time.policy) !== canonicalCreationValue(policy.active_time) ||
+      !time || !matchesWorkspaceTimePolicy(start,events,policy.active_time) || canonicalCreationValue(time.policy) !== canonicalCreationValue(policy.active_time) ||
       reserves.length !== 1 || !reserve || payload?.type !== "execution.time.reserve" || payload.kind !== "tool" || payload.continuation_id !== action.payload.continuation_id || payload.conversation_id !== action.payload.conversation_id ||
       reserve.stage !== action.stage || reserve.document_revision !== action.document_revision || reservations.length !== 1 || reservation?.kind !== "tool" ||
       reservation.reserved_at !== reserve.timestamp || reservation.reserved_ms !== payload.reserved_ms || reservation.reserved_ms > policy.active_time.max_dispatch_ms ||
