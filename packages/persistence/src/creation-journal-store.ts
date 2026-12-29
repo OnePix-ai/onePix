@@ -1,3 +1,5 @@
+import { promises as filesystem } from "node:fs";
+import { join } from "node:path";
 import { readdir } from "node:fs/promises";
 import { isCollaborationAddress, taskSessionIdSchema, type CollaborationProgress } from "@onepix/domain";
 import {
@@ -5,8 +7,8 @@ import {
   type CreationJournalEventV2, type CreationJournalHeadV2, type CreationJournalStore,
   type CreationJournalAppendResult, type CreationJournalPage, type CreationJournalPageQuery,
 } from "@onepix/agent-contracts";
-import { DirectoryGuard, MAX_JSON_BYTES } from "./atomic-json.js";
-import { AgentStoreError, agentRecordNamespaceReference, recordFileName, canonicalAgentJson, readAgentRecord, readQuarantinedJournalRecord, withAgentRecordLease, writeAgentRecord } from "./agent-record-file.js";
+import { DirectoryGuard, MAX_JSON_BYTES, type DirectoryIdentityToken } from "./atomic-json.js";
+import { AgentStoreError, agentRecordNamespaceReference, getExistingAgentRecordNamespaceReference, recordFileName, canonicalAgentJson, readAgentRecord, readQuarantinedJournalRecord, withAgentRecordLease, writeAgentRecord } from "./agent-record-file.js";
 
 const namespace = "creation-journals-v2";
 const activityTailLimit = 32;
@@ -17,8 +19,8 @@ function assertRecordFits(record: unknown) {
   const envelope = { digest: "0".repeat(64), record, schema_version: 1 };
   if (Buffer.byteLength(canonicalAgentJson(envelope), "utf8") + 1 > MAX_JSON_BYTES) throw new CreationJournalError("journal_event_too_large");
 }
-function readHeadRecord(root: string, task: string) {
-  return readAgentRecord(root, namespace, headId(task), (value) => creationJournalHeadSchema.parse(value), (head) => headId(head.task_session_id));
+function readHeadRecord(root: string, task: string, expected?: DirectoryIdentityToken) {
+  return readAgentRecord(root, namespace, headId(task), (value) => creationJournalHeadSchema.parse(value), (head) => headId(head.task_session_id), expected);
 }
 async function readHead(root: string, task: string) {
   const head = await readHeadRecord(root, task);
@@ -137,25 +139,125 @@ function validateActionReconciliation(event:CreationJournalEventV2,actions:Reado
       original.continuation_id!==payload.continuation_id||original.operation_id!==payload.operation_id||original.decision_event_id!==payload.decision_event_id||
       action.sequence>=event.sequence||action.document_revision!==event.document_revision||action.stage!==event.stage)throw new CreationJournalError("journal_transition_invalid");
 }
-/** Fresh guarded reads in finite batches; ordered replay still validates every event and the complete head. */
-async function inspectHistory(root: string, task: string, head: CreationJournalHeadV2, visitor?: (event: CreationJournalEventV2, head: CreationJournalHeadV2) => void) {
-  let reconstructed: CreationJournalHeadV2 | undefined;
+type ReplayState = {
+  ids: Set<string>; runs: Set<string>; operations: Set<string>;
+  actions: Map<string,ActionBinding>; terminalActions: Set<string>; delegations: Set<string>;
+  trusted: Map<string,CreationJournalEventV2>; chatQuestions: Map<string,CreationJournalEventV2>;
+  latestUser: CreationJournalEventV2|undefined; latestFailure: CreationJournalEventV2|undefined;
+};
+type RecordStamp = { path: string; identity: string; size: number };
+type Checkpoint = ReplayState & {
+  directory: DirectoryIdentityToken;
+  head: CreationJournalHeadV2; events: readonly CreationJournalEventV2[];
+  files: readonly RecordStamp[]; bytes: number;
+};
+// Process-local, bounded by both bytes and journal count. No authority survives a restart.
+// Holding a lease is still mandatory for writes, cold replay, recovery and quarantine.
+const checkpoints = new Map<string,Checkpoint>();
+const maxCheckpointBytes = 16 * 1024 * 1024;
+function retain(key:string, next: Checkpoint) {
+  checkpoints.delete(key);
+  checkpoints.set(key,next);
+  let bytes=0;
+  for(const value of checkpoints.values()) bytes+=value.bytes;
+  for(const [oldest,entry] of checkpoints) {
+    if(checkpoints.size<=12 && bytes<=2*maxCheckpointBytes) break;
+    checkpoints.delete(oldest);
+    bytes-=entry.bytes;
+  }
+}
+
+// A head revision or a directory timestamp alone cannot prove that the immutable
+// prefix still exists. Check every path without following links, including changes
+// made in-place with a preserved mtime. Any doubt falls back to the guarded reader.
+async function stamp(path:string): Promise<RecordStamp|undefined> {
+  try {
+    const s=await filesystem.lstat(path,{bigint:true});
+    if(!s.isFile() || s.nlink!==1n || !s.ino || !s.ctimeNs || s.size>BigInt(MAX_JSON_BYTES)) return;
+    // Coarse filesystem timestamps cannot reliably distinguish an immediate in-place write.
+    if(s.ctimeNs%1_000_000n===0n && s.mtimeNs%1_000_000n===0n) return;
+    return {path,size:Number(s.size),identity:[s.dev,s.ino,s.mode,s.size,s.birthtimeNs,s.ctimeNs,s.mtimeNs].join("/")};
+  } catch { return; }
+}
+async function matchesPrefix(root:string, saved:Checkpoint) {
+  const guard=await DirectoryGuard.tryOpen(join(root,namespace),saved.directory).catch(()=>undefined);
+  if(!guard) return false;
+  try {
+    // Bound outstanding requests even on slow volumes. Never block the
+    // desktop event loop with synchronous metadata reads.
+    for(let i=0;i<saved.files.length;i+=16) {
+      const batch=saved.files.slice(i,i+16);
+      const stats=await Promise.all(batch.map(file=>stamp(file.path)));
+      if(stats.some((s,index)=>s?.identity!==batch[index]!.identity)) return false;
+    }
+    await guard.assertStable(true);
+    return true;
+  } finally { await guard.close(); }
+}
+function forkActions(prior?:ReadonlyMap<string,ActionBinding>) {
+  const next=new Map(prior);
+  for(const [id,action] of next) {
+    const d=action.delegation;
+    if(d) next.set(id,{...action,delegation:{statuses:new Map(d.statuses), reservations:d.reservations}});
+  }
+  return next;
+}
+type ProjectionLimit = Parameters<NonNullable<CreationJournalStore["snapshot"]>>[1];
+function checkLimit(head: CreationJournalHeadV2 | undefined, limit: ProjectionLimit) {
+  if (limit && (head?.event_count ?? 0) > limit.maxEvents) throw Error(limit.error);
+}
+type Observer = (event:CreationJournalEventV2)=>void;
+async function inspectHistory(root:string, task:string, head:CreationJournalHeadV2, visit?:Observer,
+    replay?:{id:string; accept:(event:CreationJournalEventV2, head:CreationJournalHeadV2)=>void}) {
+  const key=root+"\0"+task;
+  const prior=checkpoints.get(key);
+  const directory=await getExistingAgentRecordNamespaceReference(root,namespace);
+  // An idempotent duplicate needs its original intermediate head, not today's
+  // aggregate. Reconstruct on that rare path rather than keeping N full heads.
+  const prefix=prior && prior.head.event_count<=head.event_count &&
+    !(replay && prior.ids.has(replay.id)) && await matchesPrefix(root,prior) ? prior : undefined;
+  if(prior && !prefix) checkpoints.delete(key);
+  let reconstructed=prefix?.head;
   const repairs: (() => Promise<void>)[] = [];
-  const ids = new Set<string>();
-  const runs = new Set<string>();
-  const operations = new Set<string>();
-  const actions = new Map<string,ActionBinding>(), terminalActions = new Set<string>();
-  const delegations = new Set<string>();
-  const trusted = new Map<string,CreationJournalEventV2>();
-  const chatQuestions = new Map<string, CreationJournalEventV2>();
-  let latestUser:CreationJournalEventV2|undefined,latestFailure:CreationJournalEventV2|undefined;
-  for (let first = 0; first < head.event_count; first += 8) {
-    // Never cache historical validation or leave reads running after rejection.
-    // Each read retains its existing envelope, identity and quarantine checks.
-    const batch = await Promise.allSettled(Array.from({length:Math.min(8,head.event_count-first)},(_,offset)=>readEvent(root,task,first+offset,repairs)));
+  const ids=new Set(prefix?.ids), runs=new Set(prefix?.runs), operations=new Set(prefix?.operations);
+  const actions=forkActions(prefix?.actions), terminalActions=new Set(prefix?.terminalActions);
+  const delegations=new Set(prefix?.delegations), trusted=new Map(prefix?.trusted), chatQuestions=new Map(prefix?.chatQuestions);
+  let latestUser=prefix?.latestUser, latestFailure=prefix?.latestFailure;
+  const files=prefix ? [...prefix.files] : [];
+  const events=prefix ? [...prefix.events] : [];
+  if(visit) for(const event of events) visit(event);
+  let bytes=prefix?.bytes??0;
+  let caching=true;
+  let partial:Checkpoint|undefined;
+  for (let first = events.length; first < head.event_count; first += 8) {
+    const batch = await Promise.allSettled(Array.from({length:Math.min(8,head.event_count-first)},async(_,offset)=>{
+      const i=first+offset;
+      const before=caching ? await stamp(join(root,namespace,recordFileName(eventId(task,i)))) : undefined;
+      const event=await readEvent(root,task,i,repairs);
+      const file=before && (await stamp(before.path))?.identity===before.identity ? before : undefined;
+      return {event,file};
+    }));
     for (const result of batch) {
     if(result.status==="rejected")throw result.reason;
-    const event = result.value;
+    const {event,file}=result.value;
+    if(caching && events.length<10000 && file && bytes+file.size<=maxCheckpointBytes) {
+      bytes+=file.size;
+      freezeProjection(event);
+      events.push(event);
+      files.push(file);
+    } else if(caching) {
+      // A large suffix should not evict the verified prefix. Detach the
+      // mutable replay indexes *before* reducing the first uncached record.
+      caching=false;
+      if(reconstructed && directory) {
+        partial=prefix && prefix.events.length===events.length ? prefix : {
+          directory:directory.identity,head:reconstructed,events:Object.freeze(events),files,bytes,
+          ids:new Set(ids),runs:new Set(runs),operations:new Set(operations),actions:forkActions(actions),
+          terminalActions:new Set(terminalActions),delegations:new Set(delegations),trusted:new Map(trusted),
+          latestUser,latestFailure,chatQuestions:new Map(chatQuestions),
+        };
+      }
+    }
     if (ids.has(event.event_id)) throw new CreationJournalError("journal_committed_history_invalid");
     ids.add(event.event_id);
     if(event.payload.type==="user.message"||event.payload.type==="control.notice")trusted.set(event.event_id,event);
@@ -183,12 +285,23 @@ async function inspectHistory(root: string, task: string, head: CreationJournalH
     validateActionReconciliation(event,actions,terminalActions);
     if(event.payload.type==="action.reconciliation"||event.payload.type==="action.observation"&&["succeeded","failed"].includes(event.payload.status))terminalActions.add(event.payload.action_event_id);
     reconstructed = reduceCreationJournal(reconstructed, event);
-    visitor?.(event, reconstructed);
+    visit?.(event);
+    if (replay?.id === event.event_id) replay.accept(event, reconstructed);
     }
   }
   if (canonicalAgentJson(reconstructed) !== canonicalAgentJson(head)) throw new CreationJournalError("journal_committed_history_invalid");
   for (const restore of repairs) await restore();
-  return { runs, operations, actions, terminalActions, trusted, latestUser, latestFailure, chatQuestions };
+  const result = {ids,runs,operations,actions,terminalActions,delegations,trusted,latestUser,latestFailure,chatQuestions};
+  if(caching && !repairs.length && reconstructed && directory) {
+    retain(key,{...result,directory:directory.identity,head:reconstructed,events:Object.freeze(events),files,bytes});
+  } else if(partial && !repairs.length) retain(key,partial);
+  else checkpoints.delete(key);
+  return result;
+}
+function freezeProjection(value: unknown): void {
+  if (value === null || typeof value !== "object" || Object.isFrozen(value)) return;
+  for (const child of Object.values(value)) freezeProjection(child);
+  Object.freeze(value);
 }
 export class FileCreationJournalStore implements CreationJournalStore {
   readonly root: string;
@@ -222,13 +335,43 @@ export class FileCreationJournalStore implements CreationJournalStore {
     }
     return undefined;
   }
-  async readHead(rawTask: string): Promise<CreationJournalHeadV2 | undefined> {
-    const task = taskSessionIdSchema.parse(rawTask);
-    return withAgentRecordLease(this.root, namespace, task, async () => {
-      const head = await readHead(this.root, task);
-      if (head) await inspectHistory(this.root, task, head);
+  /** An unchanged, verified prefix does not queue behind writes to unrelated
+   * tasks. Any change uses the serialized replay path. */
+  async #read(task:string,visit?:Observer,limit?:ProjectionLimit) {
+    const key=this.root+"\0"+task;
+    const saved=checkpoints.get(key);
+    if(saved) {
+      const pinnedHead=()=>readHeadRecord(this.root,task,saved.directory).catch(error=>{
+        if(checkpoints.get(key)===saved) checkpoints.delete(key);
+        throw error;
+      });
+      const head=await pinnedHead();
+      checkLimit(head,limit);
+      if(head && head.revision===saved.head.revision &&
+          canonicalAgentJson(head)===canonicalAgentJson(saved.head) && await matchesPrefix(this.root,saved)) {
+        const after=await pinnedHead();
+        if(after && canonicalAgentJson(after)===canonicalAgentJson(head)) {
+          if(visit) for(const event of saved.events) visit(event);
+          return head;
+        }
+      }
+    }
+    return withAgentRecordLease(this.root,namespace,task,async()=>{
+      const head=await readHead(this.root,task);
+      checkLimit(head,limit);
+      if(head) await inspectHistory(this.root,task,head,visit);
+      else checkpoints.delete(key);
       return head;
     });
+  }
+  async snapshot(rawTask: string, limit?: ProjectionLimit): Promise<{readonly head: CreationJournalHeadV2 | undefined; readonly events: readonly CreationJournalEventV2[]}> {
+    const task = taskSessionIdSchema.parse(rawTask);
+    const events: CreationJournalEventV2[] = [];
+    const head=await this.#read(task,event=>{freezeProjection(event);events.push(event);},limit);
+    return {head, events:Object.freeze(events)};
+  }
+  async readHead(rawTask: string): Promise<CreationJournalHeadV2 | undefined> {
+    return this.#read(taskSessionIdSchema.parse(rawTask));
   }
   /** Change detector for a caller that has already replayed this exact journal.
    * A count alone does not authenticate any historical event. */
@@ -246,17 +389,16 @@ export class FileCreationJournalStore implements CreationJournalStore {
     const result = await withAgentRecordLease(this.root, namespace, event.task_session_id, async () => {
       const head = await readHead(this.root, event.task_session_id);
       let replay: CreationJournalAppendResult | undefined;
-      const history = head ? await inspectHistory(this.root, event.task_session_id, head, (prior, originalHead) => {
-        if (prior.event_id !== event.event_id) return;
+      const history = head ? await inspectHistory(this.root, event.task_session_id, head, undefined, {id:event.event_id,accept:(prior, originalHead) => {
         if (canonicalAgentJson(prior) !== canonicalAgentJson(event)) throw new CreationJournalError("journal_id_conflict");
-        replay = { appended: false, event: prior, head: originalHead };
-      }) : undefined;
+        replay = { appended: false, event: structuredClone(prior), head: structuredClone(originalHead) };
+      }}) : undefined;
       if (replay) return replay;
       if ((head?.revision ?? null) !== expectedRevision || event.sequence !== (head?.event_count ?? 0)) throw new CreationJournalError("journal_conflict");
       if (event.payload.type === "continuation.start" && history?.runs.has(event.payload.continuation_id)) throw new CreationJournalError("journal_id_conflict");
       if (event.payload.type === "action.intent" && history?.operations.has(event.payload.operation_id)) throw new CreationJournalError("journal_id_conflict");
       validateActionReconciliation(event,history?.actions??new Map(),history?.terminalActions??new Set());
-      if(history) validateCollaboration(event,history.actions);
+      if(history) validateCollaboration(event,forkActions(history.actions));
       validateConversationSupersession(event,history?.trusted??new Map());
       validatePlanningObservation(event,history?.latestUser);
       validatePlanningRetry(event,history?.latestUser,history?.latestFailure);
@@ -277,33 +419,18 @@ export class FileCreationJournalStore implements CreationJournalStore {
   }
   async visit(rawTask: string, visitor: (event: Readonly<CreationJournalEventV2>) => void): Promise<void> {
     const task = taskSessionIdSchema.parse(rawTask);
-    await withAgentRecordLease(this.root, namespace, task, async () => {
-      const head = await readHead(this.root, task);
-      if (head) await inspectHistory(this.root, task, head, event => {
-        // The collector never receives the objects used by validation or admission.
-        const detached = creationJournalEventSchema.parse(event);
-        const freeze = (value: unknown): void => {
-          if (value === null || typeof value !== "object") return;
-          for (const child of Object.values(value)) freeze(child);
-          Object.freeze(value);
-        };
-        freeze(detached);
-        visitor(detached);
-      });
-    });
+    await this.#read(task,event=>{freezeProjection(event);visitor(event);});
   }
   async page(rawTask: string, query: CreationJournalPageQuery = {}): Promise<CreationJournalPage> {
     const task = taskSessionIdSchema.parse(rawTask);
     const limit = query.limit ?? 50;
     const after = query.after_sequence ?? -1;
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || !Number.isSafeInteger(after) || after < -1) throw new CreationJournalError("journal_invalid");
-    return withAgentRecordLease(this.root, namespace, task, async () => {
-      const head = await readHead(this.root, task);
-      if (!head) return { items: [] };
-      const items: CreationJournalEventV2[] = [];
-      await inspectHistory(this.root, task, head, (event) => { if (event.sequence > after && items.length < limit) items.push(event); });
-      const last = items.at(-1)?.sequence;
-      return { items, ...(last !== undefined && last + 1 < head.event_count ? { next_cursor: last } : {}) };
+    const items: CreationJournalEventV2[] = [];
+    const head=await this.#read(task,event=>{
+      if(event.sequence>after && items.length<limit) items.push(structuredClone(event));
     });
+    const last=items.at(-1)?.sequence;
+    return {items,...(head && last!==undefined && last+1<head.event_count ? {next_cursor:last} : {})};
   }
 }

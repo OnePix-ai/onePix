@@ -2319,16 +2319,22 @@ import { vi as projectionVi } from "vitest";
 function projectionReadCommand(execute: import("@onepix/agent-execution").AgentCommandDefinition<unknown, unknown>["execute"]): import("@onepix/agent-execution").AgentCommandDefinition<unknown, unknown> {
  return {id:"resources.projection-read",version:"1.0.0",description:"Read under original resource authority",sideEffect:"local-read",approval:"never",idempotency:"safe",inputSchema:z.object({}).strict(),outputSchema:z.object({value:z.string()}).strict(),execute,lookup:async()=>undefined};
 }
-it("uses one immutable journal projection per resource resolution without caching revalidation",async()=>{
- const f=await localFixture();const samples:{phase:string;heads:number;visits:number;sessions:number;frozen:boolean}[]=[];let failure:unknown;
+it("[agent-perf] uses one immutable journal projection per resource resolution without caching revalidation",async()=>{
+ const f=await localFixture();const samples:{phase:string;heads:number;snapshots:number;visits:number;sessions:number;frozen:boolean}[]=[];let failure:unknown;
  try{
   f.state.commands=[projectionReadCommand(async(_input,context)=>{
-   const originalHead=f.entry.journal.readHead,originalVisit=f.entry.journal.visit,originalState=f.entry.sessions.get;
-   let heads=0,visits=0,sessions=0,frozen=true;
+   const originalHead=f.entry.journal.readHead,originalSnapshot=f.entry.journal.snapshot,originalState=f.entry.sessions.get;
+   let heads=0,snapshots=0,visits=0,sessions=0,frozen=true;
    const headSpy=projectionVi.spyOn(f.entry.journal,"readHead").mockImplementation((...args)=>{heads++;return originalHead.call(f.entry.journal,...args);});
-   const visitSpy=projectionVi.spyOn(f.entry.journal,"visit").mockImplementation((id,visitor)=>{visits++;return originalVisit.call(f.entry.journal,id,event=>{frozen&&=Object.isFrozen(event)&&Object.isFrozen(event.payload);visitor(event);});});
+   const visitSpy=projectionVi.spyOn(f.entry.journal,"visit");
+   const snapshotSpy=projectionVi.spyOn(f.entry.journal,"snapshot").mockImplementation(async id=>{
+    snapshots++;
+    const value=await originalSnapshot.call(f.entry.journal,id);
+    frozen&&=Object.isFrozen(value.events)&&value.events.every(event=>Object.isFrozen(event)&&Object.isFrozen(event.payload));
+    return value;
+   });
    const stateSpy=projectionVi.spyOn(f.entry.sessions,"get").mockImplementation((...args)=>{sessions++;return originalState.call(f.entry.sessions,...args);});
-   const record=(phase:string)=>{samples.push({phase,heads,visits,sessions,frozen});heads=0;visits=0;sessions=0;frozen=true;};
+   const record=(phase:string)=>{visits=visitSpy.mock.calls.length;visitSpy.mockClear();samples.push({phase,heads,snapshots,visits,sessions,frozen});heads=0;snapshots=0;visits=0;sessions=0;frozen=true;};
    try{
     const frame=await f.state.binding!.resolve(context,"execute");record("resolve");
     await frame.revalidate();record("revalidate");
@@ -2336,14 +2342,14 @@ it("uses one immutable journal projection per resource resolution without cachin
     expect(grants.commands).toContainEqual({id:"resources.projection-read",version:"1.0.0"});
     return {value:"read"};
    }catch(error){failure=error;throw error;}
-   finally{stateSpy.mockRestore();visitSpy.mockRestore();headSpy.mockRestore();}
+   finally{stateSpy.mockRestore();snapshotSpy.mockRestore();visitSpy.mockRestore();headSpy.mockRestore();}
   })];
   f.state.decide=async turn=>turn.observations.length?reply():command("resources.projection-read");
   expect((await f.run("projection-counts")).status).toBe("yielded");expect(failure).toBeUndefined();
   expect(samples).toEqual([
-   {phase:"resolve",heads:2,visits:1,sessions:2,frozen:true},
-   {phase:"revalidate",heads:2,visits:1,sessions:2,frozen:true},
-   {phase:"skill-grants-two-revalidations",heads:5,visits:2,sessions:6,frozen:true},
+   {phase:"resolve",heads:1,snapshots:1,visits:0,sessions:2,frozen:true},
+   {phase:"revalidate",heads:1,snapshots:1,visits:0,sessions:2,frozen:true},
+   {phase:"skill-grants-two-revalidations",heads:2,snapshots:3,visits:0,sessions:6,frozen:true},
   ]);
  }finally{await f.close();}
 });
@@ -2352,10 +2358,10 @@ it.each(["execute","lookup"] as const)("keeps fresh final head admission after t
  try{
   f.state.commands=[projectionReadCommand(async(_input,context)=>{
    beforeRevision=(await f.entry.journal.readHead(f.id))?.revision;
-   const originalVisit=f.entry.journal.visit;
-   const spy=projectionVi.spyOn(f.entry.journal,"visit").mockImplementation(async(...args)=>{
-    await originalVisit.call(f.entry.journal,...args);spy.mockRestore();
-    await f.entry.controller.send({task_session_id:f.id,event_id:"projection-new-user-intent",text:"New intent after the completed projection"});changed=true;
+   const originalSnapshot=f.entry.journal.snapshot;
+   const spy=projectionVi.spyOn(f.entry.journal,"snapshot").mockImplementation(async(...args)=>{
+    const snapshot=await originalSnapshot.call(f.entry.journal,...args);spy.mockRestore();
+    await f.entry.controller.send({task_session_id:f.id,event_id:"projection-new-user-intent",text:"New intent after the completed projection"});changed=true;return snapshot;
    });
    try{resolved=await f.state.binding!.resolve(context,phase);if(phase==="execute")effects++;}
    catch(error){failure=error;}
@@ -2369,15 +2375,41 @@ it.each(["execute","lookup"] as const)("keeps fresh final head admission after t
   else{expect(failure).toBeUndefined();expect(resolved?.phase).toBe("lookup");expect(resolved?.action.payload.type).toBe("action.intent");}
  }finally{await f.close();}
 });
+it("rejects new intent arriving during the last resource state read",async()=>{
+ const f=await localFixture();
+ let changed=false,failure:unknown,effects=0;
+ try {
+  f.state.commands=[projectionReadCommand(async(_input,context)=>{
+   const read=f.entry.sessions.get.bind(f.entry.sessions);
+   let reads=0;
+   const spy=projectionVi.spyOn(f.entry.sessions,"get").mockImplementation(async(...args)=>{
+    const state=await read(...args);
+    if(++reads===2){
+     spy.mockRestore();
+     await f.entry.controller.send({task_session_id:f.id,event_id:"late-intent",text:"Do not proceed"});
+     changed=true;
+    }
+    return state;
+   });
+   try{await f.state.binding!.resolve(context,"execute");effects++;}catch(error){failure=error;}finally{spy.mockRestore();}
+   return {value:"admission inspected"};
+  })];
+  f.state.decide=async turn=>turn.observations.length?reply():command("resources.projection-read");
+  await f.run("late-change");
+  expect(changed).toBe(true);
+  expect(effects).toBe(0);
+  expect(failure).toMatchObject({message:"creation_resource_action_changed"});
+ }finally{await f.close();}
+});
 it("rejects a canonical state revision change after the single journal projection",async()=>{
  const f=await localFixture();let changed=false,failure:unknown,effects=0;let beforeRevision:number|undefined,afterRevision:number|undefined;
  try{
   f.state.commands=[projectionReadCommand(async(_input,context)=>{
    const current=await f.entry.sessions.get(f.id);if(!current)throw Error("fixture state missing");beforeRevision=current.revision;
-   const originalVisit=f.entry.journal.visit;
-   const spy=projectionVi.spyOn(f.entry.journal,"visit").mockImplementation(async(...args)=>{
-    await originalVisit.call(f.entry.journal,...args);spy.mockRestore();
-    await f.entry.controller.switchPolicy({task_session_id:f.id,operation_id:"projection-policy-change",expected_revision:current.revision,mode:"plan_review"});changed=true;
+   const originalSnapshot=f.entry.journal.snapshot;
+   const spy=projectionVi.spyOn(f.entry.journal,"snapshot").mockImplementation(async(...args)=>{
+    const snapshot=await originalSnapshot.call(f.entry.journal,...args);spy.mockRestore();
+    await f.entry.controller.switchPolicy({task_session_id:f.id,operation_id:"projection-policy-change",expected_revision:current.revision,mode:"plan_review"});changed=true;return snapshot;
    });
    try{await f.state.binding!.resolve(context,"execute");effects++;}catch(error){failure=error;}finally{spy.mockRestore();}
    afterRevision=(await f.entry.sessions.get(f.id))?.revision;return {value:"admission inspected"};
@@ -2392,12 +2424,12 @@ it("freshly rejects original journal corruption after a completed execution proj
  const f=await localFixture();let corrupted=false,failure:unknown,effects=0;
  try{
   f.state.commands=[projectionReadCommand(async(_input,context)=>{
-   const originalVisit=f.entry.journal.visit;
-   const spy=projectionVi.spyOn(f.entry.journal,"visit").mockImplementation(async(...args)=>{
-    await originalVisit.call(f.entry.journal,...args);spy.mockRestore();
+   const originalSnapshot=f.entry.journal.snapshot;
+   const spy=projectionVi.spyOn(f.entry.journal,"snapshot").mockImplementation(async(...args)=>{
+    const snapshot=await originalSnapshot.call(f.entry.journal,...args);spy.mockRestore();
     const originalPath=join(f.root,"creation-journals-v2",recordFileName(`${f.id}:event:0`));
     const original=z.object({record:creationJournalEventSchema}).passthrough().parse(JSON.parse(await readFile(originalPath,"utf8")));expect(original.record.sequence).toBe(0);expect(original.record.task_session_id).toBe(f.id);
-    await writeFile(originalPath,"{corrupt original committed proof");corrupted=true;
+    await writeFile(originalPath,"{corrupt original committed proof");corrupted=true;return snapshot;
    });
    try{await f.state.binding!.resolve(context,"execute");effects++;return {value:"must not publish"};}catch(error){failure=error;throw error;}finally{spy.mockRestore();}
   })];

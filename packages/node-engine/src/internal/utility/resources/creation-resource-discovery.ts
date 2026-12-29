@@ -19,9 +19,8 @@ export interface CreationManagedDiscoveryOptions {
  readonly cursor?: ResourceCatalogCursor | string;
  readonly selections?: TaskSourceSelections;
  readonly stage?: CreationStage;
- readonly assetScopes?: readonly ResourceScope[];
  /** Host-owned query with fresh scope/path checks; never a model supplied inventory. */
- readonly assets?: (query: AssetCatalogQueryV1, signal: AbortSignal) => Promise<AssetCatalogPageV1>;
+ readonly assets?: (queries: readonly AssetCatalogQueryV1[], signal: AbortSignal) => Promise<{page:AssetCatalogPageV1;index:number;scopes:readonly ResourceScope[]}>;
 }
 /** Small per-owner pages prevent one large library from hiding other resources or media. Continue each exact query/cursor independently. */
 export async function readCreationManagedResourceDirectory(sources:Sources,rawAccess:ResourceAccessContext,signal:AbortSignal,rawOptions:CreationManagedDiscoveryOptions={}):Promise<CreationManagedResourceDirectory>{
@@ -39,30 +38,41 @@ export async function readCreationManagedResourceDirectory(sources:Sources,rawAc
  const searches=!options.kinds&&query?[...new Set([query,...terms,""])]:[query];
  const directory:CreationManagedResourceDirectory={schema_version:1,scope:access.task_scope,items:[],coverage:[],continuation_tool:"resources.discover"};
  const resolver=new ResourceSelectionResolver({catalog:sources.catalog,owners:sources.repositories});
- for(const [index,kind] of kinds.entries()){
+ signal.throwIfAborted();
+ const pages=kinds.map((kind,index)=>({kind,limit:Math.floor(requestedLimit/kinds.length)+(index<requestedLimit%kinds.length?1:0)})).filter(item=>item.limit>0);
+ if(options.cursor&&(typeof options.cursor==="string")!==(pages[0]!.kind==="media"))throw Error("creation_discovery_cursor_kind");
+ const cursor=typeof options.cursor==="string"?undefined:options.cursor;
+ const groups=pages.flatMap(({kind,limit})=>kind==="media"?[]:[searches.map(query=>({
+   scope:access.task_scope,kinds:[kind],query,lifecycle:"live" as const,defaults_only:false,limit,...(cursor?{cursor}:{}),
+ }))]);
+ const results=groups.length?unwrapResource(await sources.catalog.listFirstByGroup(access,groups)):[];
+ let groupIndex=0;
+ for(const {kind,limit} of pages){
   signal.throwIfAborted();
-  const limit=Math.floor(requestedLimit/kinds.length)+(index<requestedLimit%kinds.length?1:0);
-  if(!limit)continue;
   if(kind==="media"){
    if(!assets){directory.coverage.push({kind,query,page_size:limit,returned_count:0,availability:"unavailable"});continue;}
    if(options.cursor&&typeof options.cursor!=="string")throw Error("creation_discovery_cursor_kind");
-   let actualQuery=searches[0]!.slice(0,128);
-   let page:AssetCatalogPageV1|undefined;
-   for(const search of searches){signal.throwIfAborted();actualQuery=search.slice(0,128);page=assetCatalogPageSchema.parse(await assets({schema_version:1,...(actualQuery?{name:actualQuery,match:"semantic" as const}:{}),limit,cursor:options.cursor??null,required_views:[]},signal));if(page.items.length||page.cursor)break;}
-   if(!page)throw Error("creation_discovery_page_missing");
+   const cursor=options.cursor??null;
+   const queries:AssetCatalogQueryV1[]=[...new Set(searches.map(search=>search.slice(0,128)))].map(name=>({
+    schema_version:1,...(name?{name,match:"semantic" as const}:{}),limit,cursor,required_views:[],
+   }));
+   const found=await assets(queries,signal);
+   signal.throwIfAborted();
+   const matched=queries[found.index];
+   if(!matched)throw Error("creation_discovery_page_missing");
+   const actualQuery=matched.name??"",page=assetCatalogPageSchema.parse(found.page);
    if(page.items.length>limit)throw Error("creation_discovery_page_exceeded");
    for(const item of page.items){
-    if(options.assetScopes){if(!options.assetScopes.some(scope=>sameResourceScope(scope,item.version.scope)))throw Error("asset_source_scope_denied");}else requireOwnerScope(access,item.version.scope);
+    if(!found.scopes.some(scope=>sameResourceScope(scope,item.version.scope)))throw Error("asset_source_scope_denied");
     const ready=item.availability==="available"&&item.adoptable;
     const reason=!item.selected?"not_current":!ready?"not_ready":query&&!actualQuery?"not_relevant":"eligible";
     directory.items.push({managed_reference:{kind:"asset",ref:item.version},name:item.name,summary:[item.media.map(media=>media.kind).join(", "),item.match?.terms.join(", ")].filter(Boolean).join(" · "),status:"discovered",ready,automatic_candidate:reason==="eligible",candidate_reason:reason});
    }
    directory.coverage.push({kind,query:actualQuery,page_size:limit,returned_count:page.items.length,availability:"available",...(page.cursor?{next_cursor:page.cursor}:{})});continue;
   }
-  if(typeof options.cursor==="string")throw Error("creation_discovery_cursor_kind");
-  let actualQuery=searches[0]!,page:import("@onepix/domain").ResourceCatalogPage|undefined;
-  for(const search of searches){signal.throwIfAborted();actualQuery=search;page=unwrapResource(await sources.catalog.list(access,{scope:access.task_scope,kinds:[kind],query:actualQuery,lifecycle:"live",defaults_only:false,limit,...(options.cursor?{cursor:options.cursor}:{})}));if(page.items.length||page.next_cursor)break;}
-  if(!page)throw Error("creation_discovery_page_missing");
+  const result=results[groupIndex++];
+  if(!result)throw Error("creation_discovery_page_missing");
+  const actualQuery=searches[result.index]!,page=result.page;
   if(page.items.length>limit)throw Error("creation_discovery_page_exceeded");
   const observed=unwrapResource(await resolver.observe(access,{kind:"default",resource_kind:kind,purpose:"creation"}));
   const explicitRefs=kind==="knowledge"?options.selections?.knowledge:kind==="skill"?options.selections?.skills:undefined;

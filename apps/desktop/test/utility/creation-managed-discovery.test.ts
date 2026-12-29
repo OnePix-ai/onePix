@@ -112,13 +112,13 @@ it("keeps exact media refs distinct and only suggests selected, available versio
   expect(projected!.candidate_reason).not.toBe("explicit_selection");
   const version = { asset_id: "scene", scope, revision: 2, digest: "d".repeat(64) };
   const row = { version, name: "Scene", kind: "media" as const, view_ids: [], publication_operation_id: "asset_publish_scene", media: [{ kind: "image" as const, media_type: "image/png", byte_count: 20 }], selected: true, availability: "available" as const, exists: true, views_complete: true, adoptable: true, consumer_support: "unknown" as const, assessment: "unassessed" as const };
-  const assets = async () => ({ schema_version: 1 as const, items: [row, { ...row, version: { ...version, revision: 1 }, selected: false }, { ...row, version: { ...version, asset_id: "missing" }, availability: "missing" as const, adoptable: false, exists: false }], cursor: null });
+  const assets = async () => ({ index:0,scopes:[scope],page:{schema_version: 1 as const, items: [row, { ...row, version: { ...version, revision: 1 }, selected: false }, { ...row, version: { ...version, asset_id: "missing" }, availability: "missing" as const, adoptable: false, exists: false }], cursor: null } });
   const page = await discovery.readCreationManagedResourceDirectory(f.host, access, signal(), { kinds: ["media"], assets });
   expect(page.items).toHaveLength(3);
   expect(page.items.find(item => item.automatic_candidate)).toMatchObject({ managed_reference: { kind: "asset", ref: version }, status: "discovered", ready: true });
   expect(page.items.filter(item => item.automatic_candidate)).toHaveLength(1);
   const other = { kind: "project", project_id: `project_${"x".repeat(26)}` } as const;
-  await expect(discovery.readCreationManagedResourceDirectory(f.host, access, signal(), { kinds: ["media"], assets: async () => ({ schema_version: 1, items: [{ ...row, version: { ...version, scope: other } }], cursor: null }) })).rejects.toThrow();
+  await expect(discovery.readCreationManagedResourceDirectory(f.host, access, signal(), { kinds: ["media"], assets: async () => ({ index:0,scopes:[scope],page:{schema_version: 1, items: [{ ...row, version: { ...version, scope: other } }], cursor: null } }) })).rejects.toThrow();
 },90_000);
 
 it("uses the bound action stage for actual discovery commands and their continued pages", async () => {
@@ -146,9 +146,11 @@ it("uses the same semantic search and safe match evidence for automatic media an
    media:[{kind:"video" as const,media_type:"video/mp4",byte_count:10}],selected:true,availability:"available" as const,
    exists:true,views_complete:true,adoptable:true,consumer_support:"unknown" as const,assessment:"unassessed" as const,
    match:{score:0.88,terms:["海边","黄昏"]}};
- const assets=async(request:import("@onepix/domain").AssetCatalogQueryV1)=>{
+ const assets=async(requests:readonly import("@onepix/domain").AssetCatalogQueryV1[])=>{
+   const request=requests[0]!;
+   expect(requests.map(item=>item.name)).toEqual(request.cursor?["sunset coast"]:["sunset coast","sunset","coast",undefined]);
    expect(request).toMatchObject({name:"sunset coast",match:"semantic"});
-   return {schema_version:1 as const,items:[item],cursor:request.cursor?null:"next"};
+   return {index:0,scopes:[scope],page:{schema_version:1 as const,items:[item],cursor:request.cursor?null:"next"}};
  };
  for(const options of [{},{kinds:["media" as const],cursor:"next"}]){
    const result=await discovery.readCreationManagedResourceDirectory(f.host,access,signal(),{...options,query:"sunset coast",assets});

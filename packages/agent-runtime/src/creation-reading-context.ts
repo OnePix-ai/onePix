@@ -81,7 +81,10 @@ export function creationReadingContext(turn: CreationTurnV2, observations: Obser
     if (!parsed.success) return [];
     const {text,offset,byte_length,total_bytes,...identity} = parsed.data;
     const data = bytes.encode(text);
-    if (data.length !== byte_length || !byte_length || offset + byte_length > total_bytes) return [];
+    // EOF may be the first evidence of a newer digest, including an empty
+    // file. It supersedes the old version without extending the visible prefix.
+    if (data.length !== byte_length || offset + byte_length > total_bytes ||
+        (byte_length === 0 && offset !== total_bytes)) return [];
     const relevance = affinity(location?.path ?? "");
     const previous = (row.source_event.action_sequence ?? row.source_event.sequence) < currentSequence;
     const priority = row === latest && !previous ? 3 : relevance || (previous ? -1 : 0);
@@ -91,7 +94,7 @@ export function creationReadingContext(turn: CreationTurnV2, observations: Obser
   // also needs surrounding narrative. Finishing uses a narrower reference window.
   let remaining = ({brief:16, research:24, script:24, storyboard:16, assets:12, rough_cut:8, final:8})[turn.current_stage] * 1024;
   const projected = new Map<string, Observations[number]>();
-  for (const {row,priority,text,data,meta} of pages.reverse().sort((a,b) => b.priority-a.priority)) {
+  for (const {row,priority,text,data,meta} of pages.slice().reverse().sort((a,b) => b.priority-a.priority)) {
     const limit = priority < 0 ? 0 : remaining;
     if (data.length <= limit) {
       remaining -= data.length;
@@ -101,6 +104,37 @@ export function creationReadingContext(turn: CreationTurnV2, observations: Obser
     remaining -= selected.reduce((sum, part) => sum+part.byte_length, 0);
     projected.set(row.operation_id, {...row,output:{...meta,text_omitted:true,excerpts:selected}});
   }
+
+  // Only advertise visible pages from this request under an available workspace
+  // tool. The host's action locator is authoritative, never a path inside the file.
+  const files = new Map<string, typeof pages>();
+  if (turn.current_user_request && tools.has("workspace.read")) {
+    for (const page of pages) {
+      const source = page.row.source_event;
+      if (!source?.workspace_read || (source.action_sequence ?? -1) <= currentSequence) continue;
+      const key = JSON.stringify([source.workspace_read.root_id, source.workspace_read.path]);
+      const group = files.get(key), last = group?.at(-1)?.meta;
+      files.delete(key);
+      if (group && last?.sha256 === page.meta.sha256 && last.total_bytes === page.meta.total_bytes) {
+        group.push(page);
+        files.set(key, group);
+      } else files.set(key, [page]);
+    }
+  }
+  const workspace_pages = [...files.values()].flatMap(group => {
+    const visible = group.filter(page => !projected.has(page.row.operation_id));
+    const latest = visible.at(-1);
+    if (!latest) return [];
+    let next_offset = 0;
+    for (const {meta} of visible.sort((a,b) => a.meta.offset - b.meta.offset)) {
+      if (meta.offset > next_offset) break;
+      next_offset = Math.max(next_offset, meta.offset + meta.byte_length);
+    }
+    const { sha256, offset, byte_length, total_bytes } = latest.meta;
+    const progress = { operation_id:latest.row.operation_id, ...latest.row.source_event!.workspace_read!,
+      sha256, offset, byte_length, total_bytes, next_offset, complete:next_offset === total_bytes };
+    return bytes.encode(JSON.stringify(progress)).length <= 510 ? [progress] : [];
+  }).slice(-4);
 
   // Only defer a selected snapshot if the active tool can recover that same
   // identity. Unrecognized output and the just-requested page remain verbatim.
@@ -131,5 +165,5 @@ export function creationReadingContext(turn: CreationTurnV2, observations: Obser
     return file;
   });
   const partial = projected.size > 0 || file_references?.some((file,index) => file !== turn.file_references?.[index]);
-  return {observations:observations.map(row => projected.get(row.operation_id) ?? row), file_references, partial};
+  return {observations:observations.map(row => projected.get(row.operation_id) ?? row), file_references, partial, workspace_pages};
 }

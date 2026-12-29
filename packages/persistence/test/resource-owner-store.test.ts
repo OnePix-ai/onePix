@@ -770,3 +770,26 @@ it("resolves cross-kind exact packaged dependencies and rejects altered original
   await expect(repository.readValidationIssues({actor:"agent",task_scope:{kind:"project",project_id:`project_${"b".repeat(26)}`},allow_global:false},receipt)).rejects.toThrow();
   await expect(repository.readValidationIssues({actor:"user",task_scope:global,allow_global:true},{...receipt,command_digest:"f".repeat(64)})).rejects.toThrow("resource_validation_original_receipt_mismatch");
  });
+
+it("[agent-perf] uses one fresh catalog snapshot for all discovery kinds and fallback terms", async () => {
+  const root=await newRoot(), initial=create(), access=context(initial,"read");
+  const service=catalog(root);
+  const query={scope:global,kinds:[],query:"",lifecycle:"all" as const,defaults_only:false,limit:1};
+  const groups=[[{...query,query:"unrelated"},query],[{...query,kinds:["knowledge" as const]}],[{...query,kinds:["skill" as const]}]];
+  const read=vi.spyOn(FileResourceCommitStore.prototype,"readSnapshot");
+  try {
+    const first=await service.listFirstByGroup(access,groups);
+    expect(first).toMatchObject({status:"ok",value:[{index:1,page:{items:[]}},{index:0,page:{items:[]}},{index:0,page:{items:[]}}]});
+    expect(read).toHaveBeenCalledTimes(1);
+    expect((await owner(root).commit(context(initial,"initial"),initial)).status).toBe("ok");
+    read.mockClear();
+    const second=await service.listFirstByGroup(access,groups);
+    expect(second).toMatchObject({status:"ok",value:[{index:1,page:{total_count:1,catalog_revision:1}},{index:0,page:{items:[]}},{index:0,page:{items:[]}}]});
+    expect(read).toHaveBeenCalledTimes(1);
+    if(second.status==="ok") expect(await service.list(access,query)).toEqual({status:"ok",value:second.value[0]!.page});
+    const foreign={kind:"project" as const,project_id:`project_${"x".repeat(26)}`};
+    read.mockClear();
+    expect(await service.listFirstByGroup(access,[[query,{...query,scope:foreign}]])).toMatchObject({status:"error",error:{code:"scope_denied"}});
+    expect(read).not.toHaveBeenCalled();
+  } finally {read.mockRestore();}
+});

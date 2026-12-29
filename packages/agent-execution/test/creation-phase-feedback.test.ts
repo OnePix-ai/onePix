@@ -28,6 +28,16 @@ async function setup(timed=false){
  const run=()=>new module.CreationPhaseFeedbackRunner(options).run({task_session_id:id,continuation_id:"run",signal:new AbortController().signal});
  return {sessions,journal,run,append,events,get:()=>state!,head:()=>head!,counts:()=>({calls,applications}),unknown:()=>{unknown=true;},crash:()=>{crashAfterCommit=true;},options};
 }
+it("[agent-perf] uses the matching phase snapshot instead of reopening the journal to find pending feedback",async()=>{
+ const h=await setup();
+ let snapshots=0;
+ h.journal.snapshot=async()=>{snapshots++;return{head:structuredClone(h.head()),events:structuredClone(h.events)};};
+ h.journal.page=async()=>{throw Error("Unexpected independent journal scan");};
+ await h.append({type:"user.message",text:"First correction"});
+ expect((await h.run())?.status).toBe("awaiting_review");
+ expect(snapshots).toBe(1);
+ expect(h.counts()).toEqual({calls:1,applications:1});
+});
 it("applies two genuine feedback events using current work and the same original action and counters",async()=>{
  const h=await setup();const action=h.head().continuation!.active_action;
  await h.append({type:"user.message",text:"First correction"});expect((await h.run())?.status).toBe("awaiting_review");

@@ -428,50 +428,74 @@ export class FileResourceCatalog implements ResourceCatalogPort {
   }
 
   list(rawContext: ResourceAccessContext, rawQuery: ResourceCatalogQuery) {
-    return resourceResult(async () => {
-      const context = resourceAccess(rawContext); const query = resourceSnapshotInput(rawQuery, resourceCatalogQuerySchema);
+    return resourceResult(async () => (await this.#readGroups(rawContext, [[rawQuery]]))[0]!.page);
+  }
+
+  /** Resolve the first matching term of each discovery kind against the same
+   * commit and system inventory. No state escapes to future requests. */
+  listFirstByGroup(rawContext: ResourceAccessContext, rawGroups: readonly (readonly ResourceCatalogQuery[])[]) {
+    return resourceResult(() => this.#readGroups(rawContext, rawGroups));
+  }
+  async #readGroups(rawContext: ResourceAccessContext, rawGroups: readonly (readonly ResourceCatalogQuery[])[]) {
+    const context = resourceAccess(rawContext);
+    const groups = resourceSnapshotInput(rawGroups, z.array(z.array(resourceCatalogQuerySchema).min(1).max(5)).min(1).max(3));
+    for (const group of groups) for (const query of group) {
       requireResourceScope(context, query.scope);
       if (query.knowledge_collection) requireResourceScope(context, query.knowledge_collection.scope);
-      const { cursor, ...filter } = query; const snapshot = await this.#commits.readSnapshot();
-      // Offsets issued before a retired row was hidden describe a different result set.
-      const queryDigest = resourceHash(snapshot.operationIds.size > snapshot.commits.length ? { filter, resource_kinds: resourceKindSchema.options } : filter);
-      const system = await this.#systemInventory(snapshot);
-      if (cursor && (!sameResourceScope(cursor.scope, query.scope) || cursor.catalog_revision !== snapshot.revision || cursor.query_digest !== queryDigest || cursor.system_inventory_digest !== system.digest)) throw new ResourceStoreFailure("cursor_invalid", "Catalog snapshot or query changed; restart the query");
-      const visible = (scope: ResourceScope) => (scope.kind === "global" || sameResourceScope(scope, query.scope)) && resourceScopeAllowed(context, scope);
-      const queryText = query.query.normalize("NFKC").toLocaleLowerCase("und");
-      let values = [...snapshot.current.values(), ...system.headers].filter((value) => {
-        const ref = value.metadata.ref;
-        return (ref.scope.kind === "global" || sameResourceScope(ref.scope, query.scope)) && resourceScopeAllowed(context, ref.scope) && (query.kinds.length === 0 || query.kinds.includes(ref.kind)) && (!query.style_type || ref.kind === "style" && (value.metadata.style_type ?? "preset") === query.style_type) && (query.origin === undefined || value.metadata.origin === query.origin) && (query.updated_after === undefined || Date.parse(value.metadata.updated_at) >= Date.parse(query.updated_after)) && (query.lifecycle === "all" || value.state.status.lifecycle === query.lifecycle) && (query.enabled === undefined || query.enabled === Boolean(value.state.status.effective_ref)) && (queryText === "" || `${value.metadata.name}\n${value.metadata.summary}\n${value.metadata.applicability.tags.join(" ")}`.normalize("NFKC").toLocaleLowerCase("und").includes(queryText));
-      }).filter((value) => !query.defaults_only || [...snapshot.defaults.values()].some((binding) => visible(binding.scope) && binding.target && sameResourceIdentity(binding.target, value.metadata.ref))).sort((a, b) => resourceIdentityKey(a.metadata.ref).localeCompare(resourceIdentityKey(b.metadata.ref), "en"));
-      if (query.knowledge_subtype || query.knowledge_collection) {
-        const matching: ResourceHeader[] = [];
-        for (const value of values) {
-          if (value.metadata.ref.kind !== "knowledge") continue;
-          const body = await this.#knowledgeSummary(context, value.metadata.ref);
-          if (query.knowledge_subtype && body.subtype !== query.knowledge_subtype) continue;
-          if (query.knowledge_collection && (body.subtype !== "document" || !sameResourceIdentity(body.collection, query.knowledge_collection))) continue;
-          matching.push(value);
-        }
-        values = matching;
+    }
+    const snapshot = await this.#commits.readSnapshot();
+    const system = await this.#systemInventory(snapshot);
+    const result = [];
+    for (const group of groups) {
+      let index = 0;
+      let page = await this.#queryPage(context, group[index]!, snapshot, system);
+      while (!page.items.length && !page.next_cursor && index + 1 < group.length) {
+        page = await this.#queryPage(context, group[++index]!, snapshot, system);
       }
-      const offset = cursor?.offset ?? 0;
-      if (cursor && offset >= values.length) throw new ResourceStoreFailure("cursor_invalid", "Catalog cursor is outside its snapshot");
-      const items: ResourceDescriptor[] = [];
-      for (const value of values.slice(offset, offset + query.limit)) {
-        const defaults = [...snapshot.defaults.values()].filter((binding) => visible(binding.scope) && binding.target && sameResourceIdentity(binding.target, value.metadata.ref));
-        const item = resourceSnapshotInput(this.#options.describe(structuredClone({ ...value, defaults }), structuredClone(context), { system_protected: system.keys.has(resourceIdentityKey(value.metadata.ref)) }), resourceDescriptorSchema);
-        const { system_protected: _protected, allowed_operations: _allowed, restrictions: _restrictions, ...described } = item;
-        const authoritative = { ...value.metadata, state_revision: value.state.state_revision, status: value.state.status, default_bindings: defaults };
-        if (item.system_protected !== system.keys.has(resourceIdentityKey(value.metadata.ref)) || canonicalAgentJson(described) !== canonicalAgentJson(authoritative)) throw new ResourceStoreFailure("validation_failed", "Descriptor changed authoritative resource metadata, state or defaults");
-        const proposed = this.#catalogPage(query.scope, queryDigest, system.digest, snapshot.revision, offset, values.length, [...items, item]);
-        if (!resourceCatalogPageSchema.safeParse(proposed).success) {
-          if (!items.length) throw new ResourceStoreFailure("validation_failed", "Resource descriptor exceeds the catalog page budget");
-          break;
-        }
-        items.push(item);
+      result.push({ index, page });
+    }
+    return result;
+  }
+  async #queryPage(context: ResourceAccessContext, query: ResourceCatalogQuery, snapshot: ResourceSnapshot,
+    system: { headers: readonly ResourceHeader[]; keys: ReadonlySet<string>; digest: string }) {
+    const { cursor, ...filter } = query;
+    // Offsets issued before a retired row was hidden describe a different result set.
+    const queryDigest = resourceHash(snapshot.operationIds.size > snapshot.commits.length ? { filter, resource_kinds: resourceKindSchema.options } : filter);
+    if (cursor && (!sameResourceScope(cursor.scope, query.scope) || cursor.catalog_revision !== snapshot.revision || cursor.query_digest !== queryDigest || cursor.system_inventory_digest !== system.digest)) throw new ResourceStoreFailure("cursor_invalid", "Catalog snapshot or query changed; restart the query");
+    const visible = (scope: ResourceScope) => (scope.kind === "global" || sameResourceScope(scope, query.scope)) && resourceScopeAllowed(context, scope);
+    const queryText = query.query.normalize("NFKC").toLocaleLowerCase("und");
+    let values = [...snapshot.current.values(), ...system.headers].filter((value) => {
+      const ref = value.metadata.ref;
+      return (ref.scope.kind === "global" || sameResourceScope(ref.scope, query.scope)) && resourceScopeAllowed(context, ref.scope) && (query.kinds.length === 0 || query.kinds.includes(ref.kind)) && (!query.style_type || ref.kind === "style" && (value.metadata.style_type ?? "preset") === query.style_type) && (query.origin === undefined || value.metadata.origin === query.origin) && (query.updated_after === undefined || Date.parse(value.metadata.updated_at) >= Date.parse(query.updated_after)) && (query.lifecycle === "all" || value.state.status.lifecycle === query.lifecycle) && (query.enabled === undefined || query.enabled === Boolean(value.state.status.effective_ref)) && (queryText === "" || `${value.metadata.name}\n${value.metadata.summary}\n${value.metadata.applicability.tags.join(" ")}`.normalize("NFKC").toLocaleLowerCase("und").includes(queryText));
+    }).filter((value) => !query.defaults_only || [...snapshot.defaults.values()].some((binding) => visible(binding.scope) && binding.target && sameResourceIdentity(binding.target, value.metadata.ref))).sort((a, b) => resourceIdentityKey(a.metadata.ref).localeCompare(resourceIdentityKey(b.metadata.ref), "en"));
+    if (query.knowledge_subtype || query.knowledge_collection) {
+      const matching: ResourceHeader[] = [];
+      for (const value of values) {
+        if (value.metadata.ref.kind !== "knowledge") continue;
+        const body = await this.#knowledgeSummary(context, value.metadata.ref);
+        if (query.knowledge_subtype && body.subtype !== query.knowledge_subtype) continue;
+        if (query.knowledge_collection && (body.subtype !== "document" || !sameResourceIdentity(body.collection, query.knowledge_collection))) continue;
+        matching.push(value);
       }
-      return resourceCatalogPageSchema.parse(this.#catalogPage(query.scope, queryDigest, system.digest, snapshot.revision, offset, values.length, items));
-    });
+      values = matching;
+    }
+    const offset = cursor?.offset ?? 0;
+    if (cursor && offset >= values.length) throw new ResourceStoreFailure("cursor_invalid", "Catalog cursor is outside its snapshot");
+    const items: ResourceDescriptor[] = [];
+    for (const value of values.slice(offset, offset + query.limit)) {
+      const defaults = [...snapshot.defaults.values()].filter((binding) => visible(binding.scope) && binding.target && sameResourceIdentity(binding.target, value.metadata.ref));
+      const item = resourceSnapshotInput(this.#options.describe(structuredClone({ ...value, defaults }), structuredClone(context), { system_protected: system.keys.has(resourceIdentityKey(value.metadata.ref)) }), resourceDescriptorSchema);
+      const { system_protected: _protected, allowed_operations: _allowed, restrictions: _restrictions, ...described } = item;
+      const authoritative = { ...value.metadata, state_revision: value.state.state_revision, status: value.state.status, default_bindings: defaults };
+      if (item.system_protected !== system.keys.has(resourceIdentityKey(value.metadata.ref)) || canonicalAgentJson(described) !== canonicalAgentJson(authoritative)) throw new ResourceStoreFailure("validation_failed", "Descriptor changed authoritative resource metadata, state or defaults");
+      const proposed = this.#catalogPage(query.scope, queryDigest, system.digest, snapshot.revision, offset, values.length, [...items, item]);
+      if (!resourceCatalogPageSchema.safeParse(proposed).success) {
+        if (!items.length) throw new ResourceStoreFailure("validation_failed", "Resource descriptor exceeds the catalog page budget");
+        break;
+      }
+      items.push(item);
+    }
+    return resourceCatalogPageSchema.parse(this.#catalogPage(query.scope, queryDigest, system.digest, snapshot.revision, offset, values.length, items));
   }
   #knowledgeSummary(context: ResourceAccessContext, ref: ResourceRevisionRef): Promise<KnowledgeCatalogSummary> {
     const key = contentKey(ref), cached = this.#knowledge.get(key);

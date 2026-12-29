@@ -1,7 +1,7 @@
 import type { TaskConversationEventV1, TaskSessionOutcome, TaskSessionPhase } from "./task-session.js";
 import type { TaskResourceUsageV1 } from "./task-resource-usage.js";
 import { collaborationIndex, collaborationReceiptSchema, effectiveCollaborationStatus } from "./collaboration-progress.js";
-import { creationProcessSummarySchema, historyReadFailureSchema } from "./creation-process-summary.js";
+import { creationProcessSummarySchema, creationTimingSchema, historyReadFailureSchema } from "./creation-process-summary.js";
 import { conversationModelRateLimitSchema } from "./model-rate-limit.js";
 import { workspaceFailureCodeSchema } from "./workspace-failure.js";
 import { creationConversationInterruptionSchema } from "./creation-interruption.js";
@@ -33,8 +33,10 @@ function receipt(event: Event, turn: number, requestNumber: number | undefined) 
   const rateLimit = "rate_limit" in payload && payload.rate_limit
     ? conversationModelRateLimitSchema.safeParse(payload.rate_limit).data : undefined;
   const diagnostic = rateLimit ? {rate_limit:rateLimit} : {};
+  const timing = creation?.timing && creationTimingSchema.safeParse(creation.timing).data;
   const base = {event_id, sequence, timestamp, turn, ...(requestNumber && {request_number:requestNumber}), ...(creation && {
     stage:creation.stage, document_revision:creation.document_revision,
+    ...(timing && {timing}),
     ...(creation.action_event_id && /^[\w.:-]{1,128}$/u.test(creation.action_event_id) && {action_event_id:creation.action_event_id}),
     ...(creation.request_event_id && /^[\w.:-]{1,128}$/u.test(creation.request_event_id) && {request_event_id:creation.request_event_id}),
   })};

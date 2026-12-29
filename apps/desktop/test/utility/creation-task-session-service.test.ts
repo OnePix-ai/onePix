@@ -443,16 +443,18 @@ it("compares committed script and subtitle revisions identically in work review 
   expect(await f.entry.sessions.get(id)).toEqual(saved);
   expect(f.starts).toEqual([]);
 });
-it("projects a detail page from one authenticated journal visit without replaying it for derived fields", async () => {
+it("[agent-perf] projects a detail page from one authenticated journal snapshot without replaying it for derived fields", async () => {
  const f=await desktopFixture(),service=f.service(),entry=service.dependencies.entry,id=`task_session_${"j".repeat(26)}`;
  await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"j".repeat(26)}`,display_title:"Saved conversation",output_policy:"global"});
  await entry.controller.send({task_session_id:id,event_id:"workspace-read:message",text:"Saved task message"});
- const before=await entry.journal.readHead(id),visit=vi.spyOn(entry.journal,"visit"),head=vi.spyOn(entry.journal,"readHead");
+ const before=await entry.journal.readHead(id),visit=vi.spyOn(entry.journal,"visit"),head=vi.spyOn(entry.journal,"readHead"),snapshot=vi.spyOn(entry.journal,"snapshot");
  const current=await service.get({schema_version:1,task_session_id:id,conversation_page_size:1});
  expect(current.conversation.map(row=>row.payload)).toEqual([{type:"user.message",message:"Saved task message"}]);
  expect(current.creation).toMatchObject({aggregate_revision:(await entry.sessions.get(id))!.revision,current_stage:"brief"});
  // A snapshot without an unknown model request needs no separate recovery proof.
- expect({visits:visit.mock.calls.length,heads:head.mock.calls.length}).toEqual({visits:1,heads:0});
+ expect(snapshot).toHaveBeenCalledTimes(1);
+ expect(visit).not.toHaveBeenCalled();
+ expect(head).not.toHaveBeenCalled();
  expect(await entry.journal.readHead(id)).toEqual(before);
  expect(f.starts).toEqual([]);
 });
@@ -508,7 +510,7 @@ it("reads and paginates the creator conversation after internal application rece
   expect(next.conversation.map(event=>event.sequence)).toEqual([1,2,3,4,6,7]);
   expect(next.conversation_next_cursor).toBeUndefined();
 });
-it("projects consecutive background Agent replies without media as distinct sidebar results", async () => {
+it("[agent-perf] projects consecutive background Agent replies without media as distinct sidebar results", async () => {
   const f = await desktopFixture(), service = f.service();
   const id = `task_session_${"r".repeat(26)}`, run = {continuation_id: "run:reply"};
   await service.createAgent({schema_version: 1, task_session_id: id, idempotency_key: `task_session_operation_${"r".repeat(26)}`, display_title: "Reply only", output_policy: "global"});
@@ -521,20 +523,26 @@ it("projects consecutive background Agent replies without media as distinct side
   }
   async function expectTurn(status: "active" | "yielded" | "failed" | "cancelled", revision: number, turnId = run.continuation_id) {
     const turn = {id: turnId, status, revision};
+    const snapshot = vi.spyOn(service.dependencies.entry.journal,"snapshot");
     const detail = await service.get({schema_version: 1, task_session_id: id, conversation_page_size: 1});
+    const calls=snapshot.mock.calls.length;
+    snapshot.mockRestore();
+    expect(calls).toBe(1);
     expect(detail.runs).toEqual([]);
     expect(detail.last_outcome).toBeUndefined();
     expect(detail.activity_turn).toEqual(turn);
     const activity = projectTaskSessionActivity(detail, f.now);
     expect(activity.activity_turn).toEqual(turn);
     if (status === "yielded") expect(activity.phase).not.toBe("running");
-    const visit = vi.spyOn(f.entry.journal, "visit"), readHead = vi.spyOn(f.entry.journal, "readHead");
+    const journal=service.dependencies.entry.journal;
+    const visit = vi.spyOn(journal, "visit"), readHead = vi.spyOn(journal, "readHead"), projection=vi.spyOn(journal,"snapshot");
     try {
       const {items} = await service.list({schema_version: 1});
       expect(items.find(row => row.task_session_id === id)?.activity_turn).toEqual(turn);
       expect(visit).not.toHaveBeenCalled();
       expect(readHead).not.toHaveBeenCalled();
-    } finally { visit.mockRestore(); readHead.mockRestore(); }
+      expect(projection).not.toHaveBeenCalled();
+    } finally { visit.mockRestore(); readHead.mockRestore(); projection.mockRestore(); }
   }
   await append({type: "continuation.start", ...run, model_call_limit: 2, tool_call_limit: 1});
   await expectTurn("active", 1);
@@ -676,7 +684,8 @@ it("streams only committed public model and tool steps before a reply, without r
   }
   const lane={continuation_id:"run"};
   await commit({type:"user.message",text:"PRIVATE_PROMPT"});
-  await commit({type:"continuation.start",...lane,model_call_limit:4,tool_call_limit:3});
+  await commit({type:"continuation.start",...lane,model_call_limit:4,tool_call_limit:3,
+    active_time_policy:{schema_version:1,max_active_ms:60000,max_dispatch_ms:10000}});
   const request=await commit({type:"model.request",...lane,resource_catalog:catalogFixture(0),applied_resources:[]});
   expect(stream.at(-1)).toMatchObject({progress:{sequence:2,payload:{label:"Model request started",status:"running"}}});
   const n=stream.length;
@@ -688,8 +697,13 @@ it("streams only committed public model and tool steps before a reply, without r
     status:"completed",summary:{facts:expect.arrayContaining([{kind:"elapsed_ms",value:350}])}}}});
   await commit({type:"action.intent",...lane,operation_id:"op",decision_event_id:"step:3"});
   expect(stream.at(-1)).toMatchObject({progress:{payload:{status:"running",summary:{tool:"assets.query"}}}});
+  const beforeTiming=stream.length;
+  await commit({type:"execution.time.reserve",...lane,call_event_id:"step:4",kind:"tool",reserved_ms:10000});
+  await commit({type:"execution.time.settle",...lane,call_event_id:"step:4",elapsed_ms:195});
+  expect(stream).toHaveLength(beforeTiming);
   await commit({type:"action.observation",...lane,operation_id:"op",action_event_id:"step:4",status:"succeeded",output:{items:["PRIVATE_RESULT"]}});
-  expect(stream.at(-1)).toMatchObject({progress:{payload:{status:"completed",summary:{tool:"assets.query"}}}});
+  expect(stream.at(-1)).toMatchObject({progress:{payload:{status:"completed",summary:{tool:"assets.query"}},
+    creation:{timing:{kind:"tool",elapsed_ms:1050,execution_ms:195,other_ms:855}}}});
   expect(stream.every((value,index)=>"progress" in value && value.task_session_id===id && value.sequence===stream[0]!.sequence+index)).toBe(true);
   expect(JSON.stringify(stream)).not.toContain("PRIVATE_");
   await commit({type:"assistant.response",...lane,decision_event_id:"step:3",text:"Done",verified_previews:[]});
@@ -700,7 +714,7 @@ it("streams only committed public model and tool steps before a reply, without r
   await commit({type:"continuation.yield",...lane,reason:"reply"});
   expect(stream).toHaveLength(count);
   const saved=await service.get({schema_version:1,task_session_id:id});
-  expect(stream.slice(0,-1).map(row=>"progress" in row && row.progress)).toEqual(saved.conversation.filter(row=>row.sequence>=1 && row.sequence<=5));
+  expect(stream.slice(0,-1).map(row=>"progress" in row && row.progress)).toEqual(saved.conversation.filter(row=>row.sequence>=1 && row.sequence<=7));
 });
 it.each(["direct", "interactive", "plan_review"] as const)("acknowledges durable creation messages at the workflow boundary (%s)", async mode => {
   const f = await desktopFixture(), service = f.service();

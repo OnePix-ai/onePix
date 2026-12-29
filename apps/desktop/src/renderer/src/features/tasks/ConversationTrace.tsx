@@ -177,7 +177,10 @@ function projectRows(trace:ConversationTrace,t:T,locale:string) {
   return [...trace.events,...trace.boundaries].sort((a,b)=>a.sequence-b.sequence).map(event=>{
     const at=Date.parse(event.timestamp);
     const report=event.type==="creation.stage" ? event.collaboration : undefined;
-    const elapsed=report?.elapsed_ms ?? (event.type==="creation.stage" ? event.summary?.facts.find(fact=>fact.kind==="elapsed_ms")?.value : undefined);
+    const timing="timing" in event ? event.timing : undefined;
+    const gap=timing?.kind==="request_gap" ? format(timing.elapsed_ms)+" ms" : undefined;
+    const elapsed=report?.elapsed_ms ?? (timing && timing.kind!=="request_gap" ? timing.elapsed_ms
+      : event.type==="creation.stage" ? event.summary?.facts.find(fact=>fact.kind==="elapsed_ms")?.value : undefined);
     const duration=typeof elapsed==="number" ? format(elapsed)+" ms" : undefined;
     const compaction = event.type==="creation.stage" && event.summary?.operation==="compaction" ||
       event.type==="system.notice" && event.code==="context_compaction_failed";
@@ -192,7 +195,7 @@ function projectRows(trace:ConversationTrace,t:T,locale:string) {
     const kind=limit ? "model" : category(event);
     const start=typeof elapsed==="number" ? at-elapsed : at;
     const time=clock.format(at);
-    return {event,title,tool,note,issue,kind,start,at,time,duration,agent:report?.role,reference:reference(event)};
+    return {event,title,tool,note,issue,kind,start,at,time,duration,timing,gap,agent:report?.role,reference:reference(event)};
   });
 }
 type Row = ReturnType<typeof projectRows>[number];
@@ -269,7 +272,7 @@ function Overview({rows,selected,onSelect,range,onRange}:{
 
 function Inspector({row,related,select}:{row:Row;related:Row[];select:(row:Row)=>void}) {
   const {t,locale}=useI18n();
-  const {event,tool,title,duration,note}=row;
+  const {event,tool,title,duration,note,timing,gap}=row;
   const stamp=(ms:number)=>new Date(ms).toLocaleString(locale,{hourCycle:"h23"});
   return <section aria-label={t("conversation.trace.selected")} className="trace-inspector">
     <div className="trace-inspector-heading">
@@ -288,11 +291,18 @@ function Inspector({row,related,select}:{row:Row;related:Row[];select:(row:Row)=
       {duration && <><dt>{t("conversation.trace.started")}</dt><dd>{stamp(row.start)}</dd></>}
       <dt>{t("conversation.trace.eventTime")}</dt><dd><time dateTime={event.timestamp}>{stamp(row.at)}</time></dd>
       {duration && <><dt>{t("conversation.trace.duration")}</dt><dd>{duration}</dd></>}
+      {gap && <><dt>{t("conversation.trace.sinceReply")}</dt><dd>{gap}</dd></>}
+      {timing && timing.kind!=="request_gap" && <>
+        <dt>{t("conversation.trace.execution")}</dt><dd>{timing.execution_ms.toLocaleString(locale)} ms</dd>
+        <dt>{t("conversation.trace.other")}</dt><dd>{timing.other_ms.toLocaleString(locale)} ms</dd>
+      </>}
       {note && <><dt>{t("conversation.trace.details")}</dt><dd>{note}</dd></>}
       <dt>{t("conversation.trace.eventID")}</dt><dd><code>{event.event_id}</code></dd>
       {"action_event_id" in event && event.action_event_id && <><dt>{t("conversation.trace.actionID")}</dt><dd><code>{event.action_event_id}</code></dd></>}
       {"request_event_id" in event && event.request_event_id && <><dt>{t("conversation.trace.requestID")}</dt><dd><code>{event.request_event_id}</code></dd></>}
     </dl>
+    {timing && <p>{timing.kind==="request_gap" ? t("conversation.trace.gapHint")
+      : timing.at_limit ? t("conversation.trace.capHint") : t("conversation.trace.timingHint")}</p>}
     {related.length>0 && <div className="trace-related">
       <strong>{t("conversation.trace.paired")}</strong>
       {related.map(other=><button key={other.event.event_id} type="button" onClick={()=>select(other)}>
@@ -452,13 +462,13 @@ function TraceDialog({trace, turn=false, close}: {trace:ConversationTrace; turn?
                   const {event}=row;
                   return <button key={event.event_id} type="button" className="trace-row" data-issue={row.issue}
                     aria-label={[t("conversation.trace.inspect",{value:event.sequence}),row.title,row.tool,row.time].filter(Boolean).join(" · ")}
-                    aria-current={current===row} onClick={()=>select(row)} title={[row.time,row.title,row.tool,row.note,row.duration].filter(Boolean).join(" · ")}>
+                    aria-current={current===row} onClick={()=>select(row)} title={[row.time,row.title,row.tool,row.gap && t("conversation.trace.gap",{value:row.gap}),row.note,row.duration].filter(Boolean).join(" · ")}>
                     <span className="trace-sequence">#{event.sequence}</span>
                     <span className="trace-dot" data-type={row.issue?"issue":row.kind}/>
                     <span className="trace-label">
                       <strong>{row.tool??row.title}</strong>
                       <small>{[row.tool && row.title,"request_number" in event && event.request_number &&
-                        t("conversation.trace.request",{value:event.request_number}),row.note].filter(Boolean).join(" · ")}</small>
+                        t("conversation.trace.request",{value:event.request_number}),row.gap && t("conversation.trace.gap",{value:row.gap}),row.note].filter(Boolean).join(" · ")}</small>
                     </span>
                     <span className="trace-time"><time dateTime={event.timestamp}>{row.time}</time>{row.duration && <small>{row.duration}</small>}</span>
                   </button>;

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   AgentCommandRegistry,
   createWorkspaceCommandDefinitions,
+  createHostWorkspaceCommandDefinitions,
   createHostAssetCommandDefinitions,
   type AgentAutonomyPolicyV1,
   type AgentTaskV1,
@@ -10,6 +11,16 @@ import {
 } from "../src/index.js";
 
 const TASK_ID = `agtask_${"a".repeat(32)}`;
+it("recommends reusing scoped material evidence without granting new import or adoption permissions",()=>{
+  const port={execute:async()=>({}),lookup:async()=>undefined};
+  const commands=[...createHostWorkspaceCommandDefinitions(port),...createHostAssetCommandDefinitions(port)];
+  const capture=commands.find(tool=>tool.id==="workspace.import")!;
+  const adopt=commands.find(tool=>tool.id==="assets.adopt")!;
+  expect(capture.description).toContain("file_references");
+  expect(capture.description).toContain("creation.source.adopt");
+  expect(adopt.description).toContain("revise_document");
+  for(const command of [capture,adopt])expect(command).toMatchObject({sideEffect:"local-write",approval:"conditional",idempotency:"keyed"});
+});
 const READ_COMMAND_ID = `cmd_${"b".repeat(32)}`;
 const WRITE_COMMAND_ID = `cmd_${"c".repeat(32)}`;
 const autonomy: AgentAutonomyPolicyV1 = {

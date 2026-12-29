@@ -1,7 +1,8 @@
 import { sourcePage } from "../../agent-contracts/test/creation-source-fixture.js";
 import { catalogFixture } from "../../agent-contracts/test/creation-catalog-fixture.js";
-import { link, mkdtemp, readFile, rename, rm, unlink, writeFile, symlink } from "node:fs/promises";
+import { utimes, stat, link, mkdtemp, readFile, rename, rm, unlink, writeFile, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { promises as filesystem } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { creationAppliedResourceProof, creationJournalEventSchema } from "@onepix/agent-contracts";
@@ -18,6 +19,24 @@ const event = (sequence: number, payload: unknown, id = `event:${sequence}`) => 
 const message = (sequence: number, text = "hello", id?: string) => event(sequence, { type: "user.message", text }, id);
 const path = (root: string, sequence: number) => join(root, ns, recordFileName(`${task}:event:${sequence}`));
 const headPath = (root: string) => join(root, ns, recordFileName(`${task}:head`));
+it("publishes the head and its immutable events in a single verified snapshot", async () => {
+ const {store,root}=await setup();
+ expect(await store.snapshot(task)).toEqual({head:undefined,events:[]});
+ await store.append(message(0),null);
+ const first=await store.snapshot(task);
+ expect(first.head?.event_count).toBe(1);
+ expect(Object.isFrozen(first.events)).toBe(true);
+ expect(Object.isFrozen(first.events[0]?.payload)).toBe(true);
+ first.head!.revision=77;
+ await store.append(message(1),1);
+ expect(first.events).toHaveLength(1);
+ const next=await store.snapshot(task);
+ expect(next.head?.revision).toBe(2);
+ expect(next.events).toHaveLength(2);
+ await unlink(path(root,0));
+ await expect(store.snapshot(task)).rejects.toMatchObject({code:"journal_committed_event_missing"});
+});
+
 it("checks collaboration transitions, model reservations and original delegation on every guarded replay", async () => {
   const lane = {continuation_id:"run:1"};
   const action = {...lane,action_event_id:"event:3",operation_id:"op:1"};
@@ -338,9 +357,109 @@ it("fails a streaming collection when later committed history is missing", async
 });
 
 
-it("freshly verifies history with bounded overlapping reads and joins them before ordered replay or rejection",async()=>{
+it("[agent-perf] limits asynchronous identity probes without blocking the main thread",async()=>{
+ const {root,store}=await setup();
+ for(let i=0;i<20;i++)await store.append(message(i),i||null);
+ await store.readHead(task);
+ const files=new Set(Array.from({length:20},(_,i)=>path(root,i)));
+ const original=filesystem.lstat;
+ let active=0,peak=0,checked=0;
+ const probe=vi.spyOn(filesystem,"lstat").mockImplementation((async(...args:Parameters<typeof original>)=>{
+  if(!files.has(String(args[0])))return original(...args);
+  peak=Math.max(++active,peak);
+  try {return await original(...args);} finally {active--;checked++;}
+ }) as typeof original);
+ try {
+  expect((await store.readHead(task))?.event_count).toBe(20);
+  expect(checked).toBe(20);
+  expect(peak).toBeGreaterThan(1);
+  expect(peak).toBeLessThanOrEqual(16);
+  expect(active).toBe(0);
+ } finally {probe.mockRestore();}
+});
+
+it("pins the journal directory across both optimistic head reads",async()=>{
+ const {root,store}=await setup(), alternate=await setup();
+ await store.append(message(0),null);
+ await store.snapshot(task);
+ await alternate.store.append(message(0,"changed directory"),null);
+ await writeFile(headPath(alternate.root),await readFile(headPath(root)));
+ let heads=0;
+ const original=records.readAgentRecord;
+ const spy=vi.spyOn(records,"readAgentRecord").mockImplementation(async<T>(dir:string,namespace:string,id:string,parse:(record:unknown)=>T,key:(record:T)=>string,expected?:DirectoryIdentityToken):Promise<T|undefined>=>{
+  if(id.endsWith(":head")&&++heads===2){
+   await rename(join(root,ns),join(root,"saved"));
+   await rename(join(alternate.root,ns),join(root,ns));
+  }
+  return original(dir,namespace,id,parse,key,expected);
+ });
+ try {
+  await expect(store.snapshot(task)).rejects.toThrow();
+  expect(heads).toBe(2);
+ } finally { spy.mockRestore(); }
+});
+
+it("enforces projection limits before visiting a cold or warm prefix",async()=>{
+ const {store}=await setup();
+ await store.append(message(0),null);
+ const read=vi.spyOn(records,"readAgentRecord");
+ const limit={maxEvents:0,error:"caller_limit"};
+ try {
+  await expect(store.snapshot(task,limit)).rejects.toThrow("caller_limit");
+  expect(read.mock.calls.filter(([, ,key])=>key.includes(":event:"))).toHaveLength(0);
+  await store.snapshot(task);
+  await expect(store.snapshot(task,limit)).rejects.toThrow("caller_limit");
+  expect((await store.snapshot(task,{...limit,maxEvents:1})).events).toHaveLength(1);
+ } finally {read.mockRestore();}
+});
+
+it("[agent-perf] reuses only a verified prefix, including an append from a different store", async()=>{
+ const {root,store}=await setup();
+ for(let i=0;i<12;i++) await store.append(message(i),i||null);
+ await store.readHead(task);
+ const reads=vi.spyOn(records,"readAgentRecord");
+ const lease=vi.spyOn(records,"withAgentRecordLease");
+ const count=()=>reads.mock.calls.filter(args=>args[2].includes(":event:")).length;
+ try{
+  await store.readHead(task);
+  const page=await store.page(task);
+  if(page.items[0]?.payload.type==="user.message")page.items[0].payload.text="oops";
+  expect((await store.snapshot(task)).events[0]?.payload).toMatchObject({text:"hello"});
+  expect(count()).toBe(0);
+  expect(lease).not.toHaveBeenCalled();
+  await new FileCreationJournalStore(root).append(message(12),12);
+  const events:number[]=[];
+  await store.visit(task,e=>events.push(e.sequence));
+  expect(events).toEqual(Array.from({length:13},(_,i)=>i));
+  expect(count()).toBe(1);
+  expect((await store.append(message(2),3)).head.event_count).toBe(3);
+  await expect(store.append(message(2,"new"),3)).rejects.toMatchObject({code:"journal_id_conflict"});
+ }finally{reads.mockRestore();lease.mockRestore();}
+});
+
+it.each(["rewrite","missing","link","foreign","head"] as const)("rejects %s after the history checkpoint is warm",async fault=>{
+ const {root,store}=await setup();
+ for(let i=0;i<10;i++)await store.append(message(i),i||null);
+ await store.snapshot(task);
+ const original=path(root,3),old=await stat(original);
+ const read=await readFile(original,"utf8");
+ if(fault==="rewrite"){
+  await writeFile(original,read.replace("hello","jello"));
+  await utimes(original,old.atime,old.mtime);
+ }else if(fault==="missing") await unlink(original);
+ else if(fault==="link") await link(original,join(root,"other"));
+ else if(fault==="foreign") await writeFile(original,await readFile(path(root,4)));
+ else await writeFile(headPath(root),"{invalid");
+ await expect(store.readHead(task)).rejects.toThrow();
+ await expect(store.append(message(10),10)).rejects.toThrow();
+ await expect(readFile(path(root,10))).rejects.toMatchObject({code:"ENOENT"});
+});
+
+it("freshly verifies uncached history with bounded overlapping reads and joins them before ordered replay or rejection",async()=>{
  const {root,store}=await setup();
  for(let index=0;index<12;index++)await store.append(message(index),index===0?null:index);
+ // Force a cold replay by changing file identity without changing its contents.
+ await writeFile(path(root,0),await readFile(path(root,0)));
  const original=records.readAgentRecord;let active=0,peak=0,completed=0;
  const spy=vi.spyOn(records,"readAgentRecord").mockImplementation(async<T>(root:string,namespace:string,id:string,parse:(record:unknown)=>T,key:(record:T)=>string,expected?:DirectoryIdentityToken):Promise<T|undefined>=>{
   if(!id.includes(":event:"))return original(root,namespace,id,parse,key,expected);

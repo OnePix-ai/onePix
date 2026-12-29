@@ -2,6 +2,15 @@ import { expect, it } from "vitest";
 import { isCollaborationAddress, collaborationIndex, conversationTrace, taskConversationEventSchema, type CollaborationProgress, type TaskConversationEventV1 } from "../src/index.js";
 
 const session = "task_session_" + "s".repeat(26);
+it("excludes invalid and private timing records even when given structurally typed input",()=>{
+  const row=event(1,{type:"creation.stage",label:"Action completed",status:"completed",review:false},"op1");
+  const timing={kind:"tool",elapsed_ms:800,execution_ms:500,other_ms:300} as const;
+  for(const patch of [{raw:"PRIVATE"},{other_ms:201},{execution_ms:-1},{elapsed_ms:0.5},{at_limit:"PRIVATE"}]){
+    const unsafe={...row,creation:{...row.creation!,timing:{...timing,...patch}}} as TaskConversationEventV1;
+    expect(taskConversationEventSchema.safeParse(unsafe).success).toBe(false);
+    expect(conversationTrace({task_session_id:session,conversation:[unsafe]}).events[0]).not.toHaveProperty("timing");
+  }
+});
 it("exports a workspace failure without private diagnostics or unrelated action data",()=>{
  const stage=event(1,{type:"creation.stage",label:"Action failed",status:"failed",review:false,
    summary:{tool:"workspace.read",operation:"command",facts:[]}},"read1");

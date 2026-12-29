@@ -227,6 +227,8 @@ export interface CreationJournalPageQuery { readonly after_sequence?: number; re
 export interface CreationJournalPage { readonly items: readonly CreationJournalEventV2[]; readonly next_cursor?: number }
 export interface CreationJournalAppendResult { readonly appended: boolean; readonly event: CreationJournalEventV2; /** Head at this event's original commit. */ readonly head: CreationJournalHeadV2 }
 export interface CreationJournalStore {
+  /** One verified committed prefix and its matching head. Never authorize a later commit with an old snapshot. */
+  snapshot?(taskSessionId: string, limit?: { readonly maxEvents: number; readonly error: string }): Promise<{ readonly head: CreationJournalHeadV2 | undefined; readonly events: readonly CreationJournalEventV2[] }>;
   readHead(taskSessionId: string): Promise<CreationJournalHeadV2 | undefined>;
   append(event: CreationJournalEventV2, expectedRevision: number | null): Promise<CreationJournalAppendResult>;
   page(taskSessionId: string, query?: CreationJournalPageQuery): Promise<CreationJournalPage>;

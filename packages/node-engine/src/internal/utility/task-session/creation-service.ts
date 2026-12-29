@@ -31,7 +31,7 @@ import {resolveCreationWorkspaceArtifact,reconcilePublishedCreationSourceAdoptio
 import {captureCreationAnalysisScope} from "./creation-analysis-authority.js";
 import { ONE_CLICK_PROVIDER_CALL_LIMIT } from "./creation-one-click-budget.js";
 import { currentCreationIntent, intentDigest, intentNotice } from "./creation-intent.js";
-import { resolveActivatedCreationIntent, resolveActivatedCreationIntentFromEvents } from "../../creation-intent-authority.js";
+import { resolveActivatedCreationIntentFromEvents } from "../../creation-intent-authority.js";
 import {canRetireStandaloneApproval} from "./creation-standalone-approval.js";
 import { AgentStoreError, FileWorkspaceOwnerStore, FileCreationIntentStore, FileCreationModelPinStore, FileSeriesConversationQueue, type ProjectOutputIntentStore, type SeriesConversationQueueRecord } from "@onepix/persistence";
 import { creationActivityTurn, creationIntentGrantSchema } from "@onepix/agent-contracts";
@@ -46,7 +46,7 @@ import * as ipc from "@onepix/contracts";
 import { artifactRefSchema, creationDocumentSchema, productionIdSchema, sameResourceScope, taskSessionSchema, type ArtifactRef, type TaskId, type TaskSessionId, type TaskSessionV1 } from "@onepix/domain";
 import { batchCreateOutputSchema, seriesChildIdentity, type BatchCreateOutputV1, type CreationStateV2, type TaskSessionStore } from "@onepix/application";
 import { projectCreationCurrentWork } from "@onepix/agent-execution";
-import { creationAdmissionAuthorization, creationAdmissionIdentity, creationJournalEventSchema, reduceCreationJournal, type CreationJournalHeadV2, defaultCreationLocalToolPolicy, settledCancelledCreationConversation, type CreationAdmissionV2, type CreationContinuationV1, type CreationPlanningAttemptV2, type CreationPlanningBindingV2, type CreationJournalEventV2 } from "@onepix/agent-contracts";
+import { creationAdmissionAuthorization, creationAdmissionIdentity, creationJournalEventSchema, type CreationJournalHeadV2, defaultCreationLocalToolPolicy, settledCancelledCreationConversation, type CreationAdmissionV2, type CreationContinuationV1, type CreationPlanningAttemptV2, type CreationPlanningBindingV2, type CreationJournalEventV2 } from "@onepix/agent-contracts";
 import type { PlanningGenerateOrigin } from "../resources/planning-guidance.js";
 import type { DesktopCreationEntry } from "./creation-entry.js";
 import type { TaskSessionPlannerPort } from "./service.js";
@@ -352,7 +352,7 @@ export class CreationTaskSessionService {
         const id = event.task_session_id, type = event.payload.type;
         // Keep tool arguments and model bodies inside the utility process.
         // Only committed public cards and published replies leave this process.
-        if (!type.startsWith("model.") && !type.startsWith("action.") &&
+        if (!type.startsWith("model.") && !type.startsWith("action.") && !type.startsWith("execution.time.") &&
             !type.startsWith("phase.feedback.") && !type.startsWith("context.compaction.") &&
             !type.startsWith("continuation.") && type !== "assistant.response" && type !== "collaboration.progress") return;
         const project = projections.get(id) ?? createConversationProjection("live");
@@ -1226,8 +1226,8 @@ export class CreationTaskSessionService {
   private async sendCollaborationFollowup(request:ipc.TaskSessionSendRequestV1,signal?:AbortSignal,
     accept?: (detail:ipc.TaskSessionDetailViewV1)=>void) {
     const {entry}=this.dependencies, id=request.task_session_id;
-    const [metadata,state,head,events]=await Promise.all([
-      this.editable(id),entry.sessions.get(id),entry.journal.readHead(id),this.events(id),
+    const [metadata,state,{head,events}]=await Promise.all([
+      this.editable(id),entry.sessions.get(id),entry.journal.snapshot(id),
     ]);
     const previous=events.find(row=>row.event_id===request.idempotency_key);
     if(previous) {
@@ -1284,7 +1284,7 @@ export class CreationTaskSessionService {
   private async sendRecoveryChat(request:ipc.TaskSessionSendRequestV1,signal:AbortSignal,chat:RecoveryChat) {
     const id=request.task_session_id,entry=this.dependencies.entry,respond=this.dependencies.recoveryChat;
     if(!respond)throw Error("creation_conversation_unavailable");
-    const [metadata,state,head,events]=await Promise.all([this.editable(id),entry.sessions.get(id),entry.journal.readHead(id),this.events(id)]);
+    const [metadata,state,{head,events}]=await Promise.all([this.editable(id),entry.sessions.get(id),entry.journal.snapshot(id)]);
     if(!state||state.session.scope!==taskOwnershipScope(metadata).kind||state.session.project_id!==metadata.project_id||
         (head?.event_count??0)!==events.length)throw conflict();
     const previous=events.find(event=>event.event_id===request.idempotency_key);
@@ -3257,16 +3257,16 @@ export class CreationTaskSessionService {
     const verifiedQuality=state?.current_quality&&!unavailableQuality&&quality?await this.readCurrentOutput(request.task_session_id,state.current_quality.output.task_id,signal??new AbortController().signal,active=>quality.current(request.task_session_id,active)):undefined;
     const phasePreview=state?.production_phase?.preview;
     const verifiedPhasePreview=!unavailablePhase&&state&&phasePreview&&await this.dependencies.entry.dependencies.phasePreview?.(request.task_session_id,state.document.revision,phasePreview,signal??new AbortController().signal)?phasePreview:undefined;
-    // visit resolves only after guarded replay verifies the entire persisted head.
-    // Reuse that request-local snapshot for derived fields; commands keep fresh proofs.
-    const events = await this.events(request.task_session_id);
-    let intentHead: CreationJournalHeadV2 | undefined;
+    // The store has already reduced and authenticated this exact prefix. Use the
+    // same reverse lifecycle lookup as the sidebar, including settled turns
+    // followed by unrelated messages. Commands still acquire their own proofs.
+    const {head:intentHead,events}=await this.dependencies.entry.journal.snapshot(request.task_session_id);
     let boundary: AgentActivityBoundary | undefined;
-    for (const event of events) {
-      intentHead = reduceCreationJournal(intentHead, event);
-      if (metadata.kind === "agent" && state) {
-        const turn = creationActivityTurn(intentHead, event);
-        if (turn) boundary = {turn, timestamp: event.timestamp};
+    if (metadata.kind === "agent" && state && intentHead?.continuation) {
+      for (let index=events.length-1;index>=0;index--) {
+        const event=events[index]!;
+        const turn=creationActivityTurn(intentHead,event);
+        if (turn) { boundary={turn,timestamp:event.timestamp}; break; }
       }
     }
     const sourceViews=state?await creationSourceViews(this.dependencies.entry.dependencies.root,state,events,this.dependencies.entry.dependencies.artifacts):undefined;
@@ -3277,12 +3277,12 @@ export class CreationTaskSessionService {
       limit: request.conversation_page_size ?? 50,
     });
     const conversation = conversationPage.items;
-    const activeIntent=await resolveActivatedCreationIntent({
+    const activeIntent=await resolveActivatedCreationIntentFromEvents({
       root:this.dependencies.entry.dependencies.root,
-      journal:{visit:async (_id,visit)=>{for(const event of events)visit(event);}},
+      journal:this.dependencies.entry.journal,
       initializations:this.dependencies.entry.initializations,
       admissions:this.dependencies.entry.admissions,
-    },request.task_session_id);
+    },request.task_session_id,events);
     const showPlan = await this.showCurrentPlan(metadata, state, activeIntent);
     const plan = showPlan && metadata.current_agent_session_id ? (await this.dependencies.planner.get(metadata.current_agent_session_id, signal))?.plan : undefined;
     const pendingPlanning=!historical&&metadata.phase==="planning"&&metadata.current_planning_operation_id?await this.dependencies.entry.planning.getAttempt(metadata.current_planning_operation_id):undefined;

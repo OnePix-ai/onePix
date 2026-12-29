@@ -31,11 +31,13 @@ export class FileAssetCatalogStore implements AssetCatalogStore {
   const id=`catalog:${hash(scope)}`;
   await withAgentRecordLease(this.root,namespace,id,async()=>{
    const before=await this.list(scope),entries=[...before.entries];
+   const projected=new Set(entries.map(entry=>hash(entry.version))),references=new FileAssetReferenceStore(this.root);
    for(const {publication:raw,manifest:rawManifest}of rows){
     signal.throwIfAborted();const publication=assetPublicationSchema.parse(raw),manifest=assetVersionManifestSchema.parse(rawManifest);
     if(!sameResourceScope(scope,publication.version.scope)||hash(manifest)!==publication.version.digest)throw Error("asset_catalog_manifest_mismatch");
-    if(await new FileAssetReferenceStore(this.root).deletion(publication.version))continue;
-    if(entries.some(entry=>hash(entry.version)===hash(publication.version)))continue;
+    const key=hash(publication.version);
+    if(projected.has(key)||await references.deletion(publication.version))continue;
+    projected.add(key);
     entries.push(assetCatalogEntrySchema.parse({version:publication.version,name:manifest.name,kind:manifest.content.kind,view_ids:manifest.content.kind==="subject"?manifest.content.view_entry_ids:[],publication_operation_id:publication.operation_id,media:manifest.entries.map(entry=>({kind:entry.metadata.kind,media_type:entry.media_type,byte_count:entry.byte_count})),selected:false}));
    }
    if(entries.length!==before.entries.length)await writeAgentRecord(this.root,namespace,id,assetCatalogStateSchema.parse({schema_version:1,id,scope,revision:before.revision,entries}));

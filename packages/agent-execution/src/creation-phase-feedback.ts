@@ -22,7 +22,8 @@ export class CreationPhaseFeedbackRunner {
  constructor(readonly options:{activeTimeClock?:{now():number};journal:CreationJournalStore;sessions:CreationSessionService;port:CreationPhaseFeedbackPort;decisions:CreationDecisionPort;clock:{now():Date};context:{fits(turn:CreationTurnV2,resources:readonly CreationAppliedResourceV1[]):boolean};artifacts:{verify(id:TaskSessionId,ref:ArtifactRef):Promise<unknown>}}){}
  async run(input:{task_session_id:TaskSessionId;continuation_id:string;signal:AbortSignal;adopt?:{decision:Event;request:Event;feedback:Event}}):Promise<CreationRunResult|undefined>{
   const d=this.options,id=input.task_session_id,events:Event[]=[];
-  const originalHead=await d.journal.readHead(id),c=originalHead?.continuation,state=await d.sessions.get(id);
+  const snapshot=await d.journal.snapshot?.(id);
+  const originalHead=snapshot?snapshot.head:await d.journal.readHead(id),c=originalHead?.continuation,state=await d.sessions.get(id);
   if(!state||!c||c.status!=="active"||c.continuation_id!==input.continuation_id||!c.active_action||!c.active_decision)return undefined;
   const required=new Set([c.active_action.event_id,c.active_decision.event_id,c.phase_feedback?.decision?.event_id,c.phase_feedback?.request_event_id]);
   let actionSequence=Infinity,selectedFeedback=false;
@@ -31,7 +32,13 @@ export class CreationPhaseFeedbackRunner {
    if(required.has(event.event_id))events.push(event);
    else if(!selectedFeedback&&event.payload.type==="user.message"&&event.sequence>actionSequence&&!c.consumed_phase_feedback?.includes(event.event_id)){events.push(event);selectedFeedback=true;}
   };
-  if(d.journal.visit)await d.journal.visit(id,visit);else{let cursor:number|undefined;do{const page=await d.journal.page(id,{...(cursor===undefined?{}:{after_sequence:cursor}),limit:100});page.items.forEach(visit);cursor=page.next_cursor;}while(cursor!==undefined);}
+  const scan=async(accept:(event:Event)=>void)=>{
+   if(snapshot){snapshot.events.forEach(accept);return;}
+   if(d.journal.visit){await d.journal.visit(id,accept);return;}
+   let cursor:number|undefined;
+   do{const page=await d.journal.page(id,{...(cursor===undefined?{}:{after_sequence:cursor}),limit:100});page.items.forEach(accept);cursor=page.next_cursor;}while(cursor!==undefined);
+  };
+  await scan(visit);
   const append=async(payload:Event["payload"],document_revision:number,expected?:number)=>{
    const head=await d.journal.readHead(id);input.signal.throwIfAborted();
    if(expected!==undefined&&head?.revision!==expected)throw Error("phase_feedback_reservation_conflict");
@@ -81,7 +88,7 @@ export class CreationPhaseFeedbackRunner {
    if(savedRequest?.payload.type==="phase.feedback.request"&&savedRequest.payload.adopted_decision_event_id){
     const requestPayload=savedRequest.payload;let adopted:Event|undefined;
     const find=(event:Event)=>{if(event.event_id===requestPayload.adopted_decision_event_id)adopted=event;};
-    if(d.journal.visit)await d.journal.visit(id,find);else{let cursor:number|undefined;do{const page=await d.journal.page(id,{...(cursor===undefined?{}:{after_sequence:cursor}),limit:100});page.items.forEach(find);cursor=page.next_cursor;}while(cursor!==undefined);}
+    await scan(find);
     if(!adopted||adopted.payload.type!=="model.decision"||adopted.payload.conversation_id!==requestPayload.adopted_conversation_id||adopted.sequence>=savedRequest.sequence)throw Error("phase_feedback_adopted_decision_missing");
     const decision=phaseFeedbackDecisionSchema.parse(adopted.payload.decision);
     const result=await append({type:"phase.feedback.decision",...run,request_event_id:slot.request_event_id,decision},slot.binding.work.revision);

@@ -150,6 +150,7 @@ The repository uses pnpm workspaces and strict TypeScript.
 | `pnpm build` | Build the desktop application |
 | `pnpm typecheck` | Check TypeScript types |
 | `pnpm vitest run <test-path>` | Run affected tests |
+| `pnpm test:agent-performance` | Check [local Agent performance](docs/development/agent-performance.md) |
 | `pnpm test` | Run the Vitest suite |
 | `pnpm check` | Run type checks and the Vitest suite |
 | `pnpm verify:task` | Select development checks based on changed paths |

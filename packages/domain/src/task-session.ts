@@ -1,6 +1,6 @@
 import { z } from "zod";
 import {taskAgentFileReferenceSchema,taskMessageImagesSchema} from "./task-file-reference.js";
-import {creationProcessSummarySchema, historyReadFailureSchema} from "./creation-process-summary.js";
+import {creationProcessSummarySchema, creationTimingSchema, historyReadFailureSchema} from "./creation-process-summary.js";
 import { conversationModelRateLimitSchema } from "./model-rate-limit.js";
 import { workspaceFailureCodeSchema } from "./workspace-failure.js";
 import { creationConversationInterruptionSchema } from "./creation-interruption.js";
@@ -400,7 +400,11 @@ const taskConversationPayloadSchema = z.discriminatedUnion("type", [
 ]);
 
 export const taskConversationEventSchema = z.object({
-  creation:z.object({event_id:z.string().min(1).max(128),action_event_id:z.string().min(1).max(128).optional(),request_event_id:z.string().min(1).max(128).optional(),reply_to_event_id:z.string().min(1).max(128).optional(),document_revision:z.number().int().safe().nonnegative(),stage:creationStageSchema}).strict().optional(),
+  creation:z.object({
+    event_id:z.string().min(1).max(128),action_event_id:z.string().min(1).max(128).optional(),
+    request_event_id:z.string().min(1).max(128).optional(),reply_to_event_id:z.string().min(1).max(128).optional(),
+    document_revision:z.number().int().safe().nonnegative(),stage:creationStageSchema,timing:creationTimingSchema.optional(),
+  }).strict().optional(),
   event_id: taskSessionEventIdSchema,
   payload: taskConversationPayloadSchema,
   schema_version: z.literal(1),

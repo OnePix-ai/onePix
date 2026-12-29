@@ -160,8 +160,74 @@ export function currentCreationPlanningReply(events: readonly CreationJournalEve
   return { response, user };
 }
 
+type Timing = NonNullable<TaskConversationEventV1["creation"]>["timing"];
+
+function sameRun(a: CreationJournalEventV2, b: CreationJournalEventV2) {
+  const x = a.payload, y = b.payload;
+  return a.task_session_id === b.task_session_id && "continuation_id" in x && "continuation_id" in y &&
+    x.continuation_id === y.continuation_id &&
+    ("conversation_id" in x ? x.conversation_id : undefined) === ("conversation_id" in y ? y.conversation_id : undefined);
+}
+
+/** Retain just the two clock records for each lane's current call. These
+ * records are internal and never added to the public event stream. */
+function createTimingProjection() {
+  const calls = new Map<string, {reserve:CreationJournalEventV2; settle?:CreationJournalEventV2}>();
+  let reply: CreationJournalEventV2 | undefined;
+  return (event: CreationJournalEventV2, lane: "nested" | "outer", origin?: CreationJournalEventV2): Timing => {
+    const p = event.payload, prior = reply;
+    reply = p.type === "assistant.response" ? event : undefined;
+    // A visible adjacent pair alone is insufficient. A hidden pause, user
+    // message, recovery or other operation breaks journal adjacency.
+    if (p.type === "model.request" && !p.host_decision && prior &&
+        event.sequence === prior.sequence + 1 && sameRun(prior,event)) {
+      const elapsed_ms = Date.parse(event.timestamp) - Date.parse(prior.timestamp);
+      if (elapsed_ms >= 0 && Number.isSafeInteger(elapsed_ms)) return {kind:"request_gap",elapsed_ms};
+    }
+    if (p.type.startsWith("continuation.")) {
+      calls.clear();
+      return;
+    }
+    if (p.type === "execution.time.reserve") {
+      calls.set(lane + p.kind,{reserve:event});
+      return;
+    }
+    if (p.type === "execution.time.settle") {
+      for (const call of calls.values()) {
+        const r = call.reserve.payload;
+        if (r.type === "execution.time.reserve" && r.call_event_id === p.call_event_id &&
+            sameRun(call.reserve,event)) call.settle = event;
+      }
+      return;
+    }
+    const kind = p.type === "action.observation" ? "tool"
+      : p.type === "model.decision" || p.type === "model.failure" || p.type === "model.unknown" ||
+        p.type === "model.retry" || p.type === "context.compaction.completed" ||
+        p.type === "context.compaction.failure" ? "model" : undefined;
+    if (!kind || !origin) return;
+    const call = calls.get(lane + kind);
+    if (!call?.settle) return;
+    const {reserve,settle} = call, r = reserve.payload, s = settle.payload;
+    if (r.type !== "execution.time.reserve" || s.type !== "execution.time.settle" ||
+        r.call_event_id !== origin.event_id) return;
+    calls.delete(lane + kind);
+    if (p.type === "action.observation" &&
+        (origin.payload.type !== "action.intent" || origin.payload.operation_id !== p.operation_id)) return;
+    if (![origin,reserve,settle].every(row => sameRun(row,event) && row.stage === event.stage &&
+        row.document_revision === event.document_revision) ||
+        !(origin.sequence < reserve.sequence && reserve.sequence < settle.sequence && settle.sequence < event.sequence)) return;
+    const start = Date.parse(origin.timestamp), reserved = Date.parse(reserve.timestamp);
+    const settled = Date.parse(settle.timestamp), end = Date.parse(event.timestamp);
+    const elapsed_ms = end - start, execution_ms = s.elapsed_ms;
+    if (!(start <= reserved && reserved <= settled && settled <= end) || !Number.isSafeInteger(elapsed_ms) ||
+        execution_ms > elapsed_ms || execution_ms > r.reserved_ms) return;
+    return {kind,elapsed_ms,execution_ms,other_ms:elapsed_ms-execution_ms,
+      ...(execution_ms === r.reserved_ms && {at_limit:true})};
+  };
+}
+
 /** Shared by page presentation and original-message evidence; internal notices are not user messages. */
-export function projectCreationConversationEvent(raw: CreationJournalEventV2, resourceActivity?: Extract<TaskConversationEventV1["payload"], { type: "resource.activity" }>, originalDecision?: CreationJournalEventV2, relatedEvents:readonly CreationJournalEventV2[]=[], rateLimit?: ConversationModelRateLimit, historicalInterruption?: CreationConversationInterruption): TaskConversationEventV1 | undefined {
+export function projectCreationConversationEvent(raw: CreationJournalEventV2, resourceActivity?: Extract<TaskConversationEventV1["payload"], { type: "resource.activity" }>, originalDecision?: CreationJournalEventV2, relatedEvents:readonly CreationJournalEventV2[]=[], rateLimit?: ConversationModelRateLimit, historicalInterruption?: CreationConversationInterruption, timing?: Timing): TaskConversationEventV1 | undefined {
   const event = creationJournalEventSchema.parse(raw), payload = event.payload;
   const interruption = payload.type === "continuation.yield" ? payload.interruption
     : payload.type === "continuation.cancel" && payload.reason === "cancelled"
@@ -198,7 +264,7 @@ export function projectCreationConversationEvent(raw: CreationJournalEventV2, re
     ? event.event_id : "request_event_id" in payload ? payload.request_event_id : undefined;
   return taskConversationEventSchema.parse({
     schema_version: 1, task_session_id: event.task_session_id,
-    creation:{event_id:event.event_id,...(card?.kind==="process"&&card.action_event_id?{action_event_id:card.action_event_id}:{}),
+    creation:{event_id:event.event_id,...(timing && {timing}),...(card?.kind==="process"&&card.action_event_id?{action_event_id:card.action_event_id}:{}),
       ...(requestId && card?.kind === "process" ? {request_event_id:requestId} : {}),
       ...(payload.type==="recovery.chat.reply"?{reply_to_event_id:payload.message_event_id}:{}),document_revision:event.document_revision,stage:event.stage},
     event_id: `task_session_event_${createHash("sha256").update(JSON.stringify(event.event_id)).digest("hex").slice(0, 26)}`,
@@ -216,6 +282,7 @@ export function createConversationProjection(
 ) {
   const decisions = new Map<string, CreationJournalEventV2>(), requests = new Map<string, CreationJournalEventV2>();
   const projectRateLimit = createRateLimitProjection();
+  const projectTiming = createTimingProjection();
   const projectInterruption = historicalInterruptionProjection();
   // The journal permits one outstanding action in each lane. Pin its original
   // decision even if many nested requests arrive before its receipt.
@@ -236,6 +303,7 @@ export function createConversationProjection(
     const action = "action_event_id" in p && pending?.action.event_id === p.action_event_id ? pending.action : undefined;
     const decision = p.type === "action.intent" || action ? pending?.decision : undefined;
     const request="request_event_id"in event.payload?requests.get(event.payload.request_event_id):undefined;
+    const timing = projectTiming(event,lane,request ?? action);
     const replyDecision = event.payload.type === "assistant.response" ? decisions.get(event.payload.decision_event_id) : undefined;
     if (event.payload.type === "assistant.response") decisions.delete(event.payload.decision_event_id);
     if ((event.payload.type === "action.observation" || event.payload.type === "action.reconciliation") && ["succeeded", "failed"].includes(event.payload.status) && action?.payload.type === "action.intent") {
@@ -253,7 +321,7 @@ export function createConversationProjection(
       const activity = mode === "live" ? undefined :
         projectCreationResourceReceipt(event, action, decision) ?? projectCreationResourceApplication(event, action, decision);
       return projectCreationConversationEvent(event, activity, replyDecision,
-        [decision,action,request].filter((item):item is CreationJournalEventV2=>item!==undefined), rateLimit, interruption);
+        [decision,action,request].filter((item):item is CreationJournalEventV2=>item!==undefined), rateLimit, interruption, timing);
     };
     if (!defer) return decode();
     defer(decode);
