@@ -1,4 +1,4 @@
-import { optionalCreationEvidence, optionalCreationReplies, requiredCreationMessages } from "./creation-context-history.js";
+import { recentCreationEvidence, optionalCreationReplies, requiredCreationMessages } from "./creation-context-history.js";
 import { assertFocusedFeedbackRevision, feedbackFocusForState, projectProductionContinuation } from "./creation-feedback-scope.js";
 import {creationOperationOutcome} from "./creation-operation-outcome.js";
 import {CreationExecutionInputFailure} from "@onepix/agent-planning";
@@ -14,7 +14,7 @@ import { creationAppliedResourceProof, type CreationResourceContextIssue } from 
 import {
   creationModelNotDispatchedMessage, settledUnsentCreationRequest, type CreationOutputRepair,
   preflightSafeJsonValue, parseCreationAppliedResources, parseCreationDecision, parseCreationTurn,
-  creationJournalEventSchema, type CreationJournalEventV2, type CreationJournalStore,
+  CreationJournalError, creationJournalEventSchema, type CreationJournalEventV2, type CreationJournalStore,
   type CreationDecisionPort, type CreationDecisionV2, type CreationTurnV2,
   type CreationAppliedResourceV1,
 } from "@onepix/agent-contracts";
@@ -54,9 +54,10 @@ export interface CreationResourceContextPort {
   }>;
 }
 export interface CreationContextBudgetPort {
-  /** Pure measurement of the actual adapter prompt, including envelope/instructions overhead. */
+  /** Fallback for adapters that do not return full prompt measurements. */
   fits(turn: CreationTurnV2, resources: readonly CreationAppliedResourceV1[]): boolean;
   source?: "declared" | "fallback";
+  /** Pure measurement of the actual adapter prompt, including envelope/instructions overhead and fit. */
   measure?(turn: CreationTurnV2, resources: readonly CreationAppliedResourceV1[]): import("@onepix/agent-contracts").ContextMeasurementV1;
 }
 /** A dispatch is exposed only after journal reservation and context validation. */
@@ -153,10 +154,14 @@ function outputContext(state: CreationStateV2) {
   return { document: state.document, scope: state.session.scope, project_id: state.session.project_id ?? null,
     current_stage: state.session.current_stage, phase: state.session.phase, execution_policy: state.session.execution_policy };
 }
-async function scan(journal: CreationJournalStore, id: TaskSessionId, visit: (event: Event) => void): Promise<void> {
+type JournalSnapshot = Awaited<ReturnType<NonNullable<CreationJournalStore["snapshot"]>>>;
+async function scan(journal: CreationJournalStore, id: TaskSessionId, visit: (event: Event) => void, snapshot?: JournalSnapshot): Promise<void> {
+  if (snapshot) { snapshot.events.forEach(event => visit(event)); return; }
   if (journal.visit) { await journal.visit(id, visit); return; }
   let cursor: number | undefined;
   do {
+    // A single journal entry can approach 1 MiB. Ports without a verified
+    // snapshot or streaming visitor must still bound peak page memory.
     const page = await journal.page(id, { ...(cursor === undefined ? {} : { after_sequence: cursor }), limit: 1 });
     for (const event of page.items) visit(event);
     cursor = page.next_cursor;
@@ -169,6 +174,19 @@ async function findEvent(journal: CreationJournalStore, id: TaskSessionId, predi
 }
 const providerContextRetryReason = "Compact after explicit provider context-window rejection";
 
+/** Try a whole optional window once. On overflow, preserve recency and never
+ * measure the same rejected full set again as the final single addition. */
+async function admitRecent<T>(newest: T[], admit: (group: T[]) => Promise<boolean>, limit = newest.length) {
+  const count = Math.min(newest.length, limit);
+  if (count <= 0 || await admit(newest.slice(0, count))) return;
+  let accepted = 0;
+  for (const [index, item] of newest.entries()) {
+    if (accepted === limit) break;
+    if (index === count - 1 && accepted === index) continue;
+    if (await admit([item])) accepted++;
+  }
+}
+
 function compactRecoveryChatText(value:string) {
   if (value.length <= 512) return value;
   // A UTF-16 unit contributes at most 3 bytes, which keeps this optional evidence below its UTF-8 bound.
@@ -176,12 +194,29 @@ function compactRecoveryChatText(value:string) {
   return prefix.replace(/[\uD800-\uDBFF]$/u,"")+"…";
 }
 
+/** A pending decision needs its original request, action and receipts, not a
+ * new model prompt. Use the same verified prefix, even on crash recovery. */
+function decisionHistory(snapshot: JournalSnapshot, decisionId: string) {
+  const records = snapshot.events;
+  const decision = records.findLast(event => event.event_id === decisionId);
+  if (decision?.payload.type !== "model.decision") throw Error("decision_missing");
+  const requestId = decision.payload.request_event_id;
+  const intent = records.findLast(event => event.payload.type === "action.intent" && event.payload.decision_event_id === decisionId);
+  const events = records.filter(event => event === decision || event === intent || event.event_id === requestId ||
+    (event.payload.type === "application.receipt" || event.payload.type === "action.observation") &&
+    event.payload.action_event_id === intent?.event_id);
+  const latestUser = records.findLast(event => event.payload.type === "user.message");
+  const trustedSequence = records.findLast(event => event.payload.type === "control.notice" || event.payload.type === "user.message")?.sequence ?? -1;
+  return { decisionOnly: true as const, events, latestUser, trustedSequence };
+}
+
 /** Retains essential corrections/cursors and bounded recent evidence; historical documents are discarded. */
-async function history(journal: CreationJournalStore, id: TaskSessionId, conversationId?:string) {
+async function history(journal: CreationJournalStore, id: TaskSessionId, conversationId?:string, snapshot?: JournalSnapshot) {
   const recovery=new CreationRecoveryTracker();
   const contextReads=new CreationContextReads();
   const workspaceReads=new WorkspaceReadLocations();
-  const head = await journal.readHead(id); const c = head?.continuation;
+  snapshot ??= await journal.snapshot?.(id);
+  const head = snapshot ? snapshot.head : await journal.readHead(id); const c = head?.continuation;
   const conversation = c?.conversation;
   const currentReview = conversation?.conversation_id === conversationId && conversation?.binding.phase !== "working"
     ? conversation?.binding : undefined;
@@ -333,8 +368,8 @@ async function history(journal: CreationJournalStore, id: TaskSessionId, convers
       const oldest = [...recent.values()].filter(g => g.length).sort((a,b) => a[0]!.sequence - b[0]!.sequence)[0]!;
       recentBytes -= size(oldest.shift()!);
     }
-  });
-  return { events: [...essential.values(), ...[...recent.values()].flat()].sort((a,b) => a.sequence - b.sequence), operationTools, operationSequences, workspaceReads, acknowledgedCatalogRevision, latestUser, precedingReply, planningObservation, trustedSequence, outputRepair, feedbackPending, checkpoint, failedCompactions, providerContextRetries, contextRetryPending,rejectedContextBytes,contextRetryStop,recovery,contextReadObservations:contextReads.observations(),priorRecoveryChat:[...recoveryChat.values()] };
+  }, snapshot);
+  return { snapshotHead: snapshot?.head, events: [...essential.values(), ...[...recent.values()].flat()].sort((a,b) => a.sequence - b.sequence), operationTools, operationSequences, workspaceReads, acknowledgedCatalogRevision, latestUser, precedingReply, planningObservation, trustedSequence, outputRepair, feedbackPending, checkpoint, failedCompactions, providerContextRetries, contextRetryPending,rejectedContextBytes,contextRetryStop,recovery,contextReadObservations:contextReads.observations(),priorRecoveryChat:[...recoveryChat.values()] };
 }
 /** Used inside the trusted deterministic-media adapter, never accepts a replacement model payload. */
 export async function resolveCreationOperationPayload(journal: CreationJournalStore, sessions: CreationSessionService, taskSessionId: TaskSessionId, operationId: string) {
@@ -343,10 +378,12 @@ export async function resolveCreationOperationPayload(journal: CreationJournalSt
   if (!state || !operation) throw new Error("operation_payload_missing");
   const document = await sessions.store.getDocument(taskSessionId, operation.document_revision);
   if (!document || canonical(document.resource_bindings) !== canonical(operation.resource_versions)) throw new Error("operation_payload_mismatch");
-  const action = await findEvent(journal, taskSessionId, e => e.payload.type === "action.intent" && e.payload.operation_id === operation.id);
+  const snapshot = await journal.snapshot?.(taskSessionId);
+  const find = (predicate: (event: Event) => boolean) => snapshot ? snapshot.events.findLast(predicate) : findEvent(journal, taskSessionId, predicate);
+  const action = await find(e => e.payload.type === "action.intent" && e.payload.operation_id === operation.id);
   if (!action || action.payload.type !== "action.intent") throw new Error("operation_payload_missing");
   const decisionId = action.payload.decision_event_id;
-  const decision = await findEvent(journal, taskSessionId, e => e.event_id === decisionId);
+  const decision = await find(e => e.event_id === decisionId);
   if (!decision || decision.payload.type !== "model.decision" || decision.payload.decision.type !== "command" ||
       action.document_revision !== operation.document_revision || decision.document_revision !== operation.document_revision ||
       action.stage !== operation.stage || decision.stage !== operation.stage ||
@@ -381,12 +418,18 @@ export class CreationRunner {
         : {schema_version:1, mode},
     });
   }
-  private async append(id: TaskSessionId, payload: Event["payload"], binding?: Pick<Event,"document_revision"|"stage">, eventId?: string, conversationId?: string) {
-    const head = await this.#d.journal.readHead(id); const state = await this.state(id);
+  private async append(id: TaskSessionId, payload: Event["payload"], binding?: Pick<Event,"document_revision"|"stage">, eventId?: string, conversationId?: string, checkedHead?: CreationJournalHeadV2) {
+    const head = checkedHead ?? await this.#d.journal.readHead(id);
+    // Observations and settlements must refer to their original decision, even
+    // if the user edits the current session while an operation is in flight.
+    if (!binding) {
+      const state = await this.state(id);
+      binding = { document_revision: state.document.revision, stage: state.session.current_stage };
+    }
     return this.#d.journal.append(creationJournalEventSchema.parse({ schema_version: 2, task_session_id: id,
       event_id: eventId ?? crypto.randomUUID(), sequence: head?.event_count ?? 0,
-      timestamp: this.#d.clock.now().toISOString(), document_revision: binding?.document_revision ?? state.document.revision,
-      stage: binding?.stage ?? state.session.current_stage, payload: conversationId ? {...payload, conversation_id:conversationId} : payload }), head?.revision ?? null);
+      timestamp: this.#d.clock.now().toISOString(), document_revision: binding.document_revision,
+      stage: binding.stage, payload: conversationId ? {...payload, conversation_id:conversationId} : payload }), head?.revision ?? null);
   }
   async message(input: { task_session_id: TaskSessionId; event_id: string; text: string }): Promise<void> {
     const previous = await findEvent(this.#d.journal, input.task_session_id, e => e.event_id === input.event_id);
@@ -396,13 +439,14 @@ export class CreationRunner {
     }
     await this.append(input.task_session_id, { type: "user.message", text: input.text }, undefined, input.event_id);
   }
-  private async previews(id: TaskSessionId, refs: unknown[], afterVerification?: () => Promise<void>): Promise<ArtifactRef[]> {
+  private async previews(id: TaskSessionId, refs: unknown[], signal?: AbortSignal): Promise<ArtifactRef[]> {
     const result: ArtifactRef[] = [];
     for (const raw of refs) {
+      signal?.throwIfAborted();
       const ref = artifactRefSchema.parse(raw);
       const verified = artifactRefSchema.parse(await this.#d.artifacts.verify(id, ref));
+      signal?.throwIfAborted();
       if (canonical(ref) !== canonical(verified)) throw new Error("preview_identity_mismatch");
-      if (afterVerification) await afterVerification();
       result.push(verified);
     }
     return result;
@@ -440,6 +484,10 @@ export class CreationRunner {
     let trustedSequence = -1;
     let scannedCount = 0;
     const requestId = decisionEvent.payload.request_event_id;
+    // Take a fresh snapshot after the grant and session reads. A prior loop's
+    // snapshot cannot authorize a commit, even if the document revision matches.
+    const current = this.#d.journal.snapshot ? await this.state(input.task_session_id) : undefined;
+    const snapshot = await this.#d.journal.snapshot?.(input.task_session_id);
     await scan(this.#d.journal, input.task_session_id, event => {
       scannedCount = event.sequence + 1;
       if (event.event_id === requestId) requestSequence = event.sequence;
@@ -447,9 +495,9 @@ export class CreationRunner {
         trustedSequence = event.sequence;
         latestFeedback = event.payload.type === "user.message" ? event.payload : undefined;
       }
-    });
-    const state = await this.state(input.task_session_id);
-    const head = await this.#d.journal.readHead(input.task_session_id);
+    }, snapshot);
+    const state = current ?? await this.state(input.task_session_id);
+    const head = snapshot ? snapshot.head : await this.#d.journal.readHead(input.task_session_id);
     const continuation = head?.continuation;
     const lane = input.conversation_id ? continuation?.conversation : continuation;
     if ((!input.conversation_id && continuation?.status !== "active") || continuation?.continuation_id !== input.continuation_id ||
@@ -532,7 +580,13 @@ export class CreationRunner {
     }
     if(input.conversation_id && recovering) return {status:"unknown",output:{reason:"conversation_original_lookup_unavailable"}};
     const admission = await this.admitAction(input, decisionEvent, action, state.revision);
-    const beforeCommit = async () => { await this.admitAction(input, decisionEvent, action, state.revision); };
+    let signal = admission.context.signal;
+    const beforeCommit = async () => {
+      signal.throwIfAborted();
+      const current = await this.admitAction(input, decisionEvent, action, state.revision);
+      signal = AbortSignal.any([signal, current.context.signal]);
+      signal.throwIfAborted();
+    };
     if (decision.type === "command") {
       if (metadata?.side_effect !== "external-cost") return this.#d.registry.executeCreation(admission.request!, admission.context, recovering);
       const pinned = await this.#d.generation.prepare(decision, admission.state, {operation_id, continuation_id: input.continuation_id, action, decision: decisionEvent});
@@ -549,9 +603,15 @@ export class CreationRunner {
         const focus = await feedbackFocusForState(admission.state, admission.latestFeedback, this.#d.sessions.store);
         assertFocusedFeedbackRevision(admission.state.document, decision.document, focus);
       }
-      const beforeRevision=async()=>{await beforeCommit();await this.#d.resources.validateDocument?.(admission.state,decision.document,input.signal);await beforeCommit();};
+      // The artifact batch is read-only. Verify each identity and observe revocation
+      // between reads, then re-admit the complete proposal at the owning store's CAS.
+      const beforeRevision = async () => {
+        await beforeCommit();
+        await this.#d.resources.validateDocument?.(admission.state, decision.document, signal);
+        await beforeCommit();
+      };
       await beforeRevision();
-      await this.previews(input.task_session_id, decision.document.artifacts.map(a => a.content).filter(ref => typeof ref === "object"), beforeRevision);
+      await this.previews(input.task_session_id, decision.document.artifacts.map(a => a.content).filter(ref => typeof ref === "object"), signal);
       const result = await this.#d.sessions.reviseDocument({ ...command, document: decision.document }, beforeRevision);
       return { status: "succeeded", output: { receipt_revision: result.revision } };
     }
@@ -559,7 +619,7 @@ export class CreationRunner {
       const required=await this.#d.generation.reviewCheck?.(admission.state,decision.stage,input.signal);
       await beforeCommit();
       if(required)return {status:"failed",output:{reason:"creation_continuity_analysis_required",required_action:{tool:{id:"creation.asset.analyze",version:"1.0.0"},input:{schema_version:2,...required,artifact:artifactRefSchema.parse(required.artifact),mode:"video",question:"Check declared continuity across shots: identity and apparent age, clothing, scene and art style."}}}};
-      await this.previews(input.task_session_id, decision.artifacts.map(ref => state.document.artifacts.find(a => a.id === ref.id && a.revision === ref.revision)?.content).filter(ref => typeof ref === "object"), beforeCommit);
+      await this.previews(input.task_session_id, decision.artifacts.map(ref => state.document.artifacts.find(a => a.id === ref.id && a.revision === ref.revision)?.content).filter(ref => typeof ref === "object"), signal);
       const result = await this.#d.sessions.submitReview({ ...command, stage: decision.stage, document_revision: decision.document_revision, artifacts: decision.artifacts, summary: decision.summary }, beforeCommit);
       return { status: "succeeded", output: { receipt_revision: result.revision } };
     }
@@ -627,7 +687,7 @@ export class CreationRunner {
       }
       const summary=parsedSummary.data;
       const latest=await this.state(input.task_session_id),latestHistory=await history(this.#d.journal,input.task_session_id,input.conversation_id);
-      const currentHead=await this.#d.journal.readHead(input.task_session_id),continuation=currentHead?.continuation,lane=input.conversation_id?continuation?.conversation:continuation;
+      const currentHead=latestHistory.snapshotHead??await this.#d.journal.readHead(input.task_session_id),continuation=currentHead?.continuation,lane=input.conversation_id?continuation?.conversation:continuation;
       const stable=!input.signal.aborted&&continuation?.status!=="cancelled"&&lane?.active_compaction?.event_id===request.event_id&&latestHistory.trustedSequence===retained.trustedSequence&&canonical(outputContext(latest))===canonical(outputContext(state))&&canonical(latest.session.pending_review??null)===canonical(state.session.pending_review??null)&&canonical(latest.session.confirmations)===canonical(state.session.confirmations);
       if(!stable){
         if(lane?.active_compaction?.event_id===request.event_id){await settle();await this.append(input.task_session_id,{type:"context.compaction.failure",...run,request_event_id:request.event_id,unknown:false,reason:input.signal.aborted?"cancelled":"context_changed"},request);}
@@ -664,15 +724,42 @@ export class CreationRunner {
       return received?"changed":known?"failed":"unknown";
     }
   }
-  private async reserveTime(input:ExecutionInput,call:Event,kind:"model"|"tool") {
-    const c=(await this.#d.journal.readHead(input.task_session_id))!.continuation!,time=c.execution_time;
+  private async reserveTime(input:ExecutionInput,call:Event,kind:"model"|"tool",checkedHead?:CreationJournalHeadV2) {
+    const head = checkedHead ?? await this.#d.journal.readHead(input.task_session_id);
+    const c=head!.continuation!,time=c.execution_time;
     if(!time)return undefined;
     if(time.reservations.some(item=>item.call_event_id===call.event_id))throw Error("original_time_reservation_required");
     const reserved_ms=time.policy.max_active_ms===null?time.policy.max_dispatch_ms:Math.min(time.policy.max_dispatch_ms,time.policy.max_active_ms-time.charged_ms);
     if(reserved_ms<=0)throw Error("active_time_budget_exhausted");
-    await this.append(input.task_session_id,{type:"execution.time.reserve",continuation_id:c.continuation_id,call_event_id:call.event_id,kind,reserved_ms},call,undefined,input.conversation_id);
+    await this.append(input.task_session_id,{type:"execution.time.reserve",continuation_id:c.continuation_id,call_event_id:call.event_id,kind,reserved_ms},call,undefined,input.conversation_id,head);
     const now=()=>this.#d.activeTimeClock?.now()??performance.now(),started=now();
     return {signal:AbortSignal.any([input.signal,AbortSignal.timeout(reserved_ms)]),settle:(elapsed_ms?:number)=>this.append(input.task_session_id,{type:"execution.time.settle",continuation_id:c.continuation_id,call_event_id:call.event_id,elapsed_ms:Math.min(reserved_ms,Math.max(0,Math.ceil(elapsed_ms??now()-started)))},call,undefined,input.conversation_id)};
+  }
+  // Only the sender which has not yet dispatched may close this request. A
+  // concurrent reservation is evidence that dispatch cannot be ruled out.
+  private async closeChangedModelRequest(input: ExecutionInput, request: Event): Promise<CreationRunResult | undefined> {
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const head = await this.#d.journal.readHead(input.task_session_id);
+      const current = head?.continuation;
+      if (!current || current.continuation_id !== input.continuation_id)
+        return { status: "blocked", reason: "active_continuation" };
+      const lane = input.conversation_id ? current.conversation : current;
+      if (lane?.active_request?.event_id !== request.event_id ||
+          (input.conversation_id && current.conversation?.conversation_id !== input.conversation_id))
+        return current.status === "cancelled" ? { status: "cancelled", reason: "cancelled" }
+          : { status: "blocked", reason: "active_continuation" };
+      if (current.execution_time?.reservations.some(r => r.call_event_id === request.event_id))
+        return { status: "unknown", reason: "model_reply_unknown" };
+      try {
+        await this.append(input.task_session_id, { type: "model.failure", continuation_id: current.continuation_id,
+          request_event_id: request.event_id, message: "Context changed before model invocation" },
+          request, undefined, input.conversation_id, head);
+        return;
+      } catch (error) {
+        if (!(error instanceof CreationJournalError && error.code === "journal_conflict")) throw error;
+      }
+    }
+    throw new CreationJournalError("journal_conflict");
   }
   private async cancelledActionOutcome(input:ExecutionInput,decision:Event,action:Event,outcome:AgentCommandReconciliation):Promise<CreationRunResult|undefined> {
     const head=await this.#d.journal.readHead(input.task_session_id),cursor=head?.continuation;
@@ -826,7 +913,8 @@ export class CreationRunner {
       let beforeFirstStep = true;
       let waitedForRetry: number | undefined;
       for (;;) {
-        head = await this.#d.journal.readHead(id); state = await this.state(id);
+        let snapshot = await this.#d.journal.snapshot?.(id);
+        head = snapshot ? snapshot.head : await this.#d.journal.readHead(id); state = await this.state(id);
         const c = head!.continuation!; const lane = conversationId ? c.conversation! : c; const run = { continuation_id: c.continuation_id };
         const hostDecision = !!conversationId && c.conversation?.binding.collaboration_followup === true;
         if (c.continuation_id !== input.continuation_id) return { status: "blocked", reason: "active_continuation" };
@@ -857,9 +945,16 @@ export class CreationRunner {
           await this.finishConversationRevision(input,c.conversation);
           conversationId=undefined;delete execution.conversation_id;continue;
         }
-        if(!conversationId&&this.#d.phaseFeedback&&lane.active_action){const result=await new CreationPhaseFeedbackRunner({...this.#d,port:this.#d.phaseFeedback!}).run(input);if(result)return result;}
-        const retainedHistory = await history(this.#d.journal, id, conversationId);
-        const { events, operationTools, operationSequences, acknowledgedCatalogRevision, latestUser, trustedSequence, outputRepair, feedbackPending, checkpoint } = retainedHistory;
+        if(!conversationId&&this.#d.phaseFeedback&&lane.active_action){
+          const result=await new CreationPhaseFeedbackRunner({...this.#d,port:this.#d.phaseFeedback!}).run(input);
+          if(result)return result;
+          snapshot = undefined;
+        }
+        const retainedHistory = lane.active_decision && snapshot
+          ? decisionHistory(snapshot, lane.active_decision.event_id)
+          : await history(this.#d.journal, id, conversationId, snapshot);
+        snapshot = undefined; // Do not pin old documents across the model or tool call.
+        const { events, latestUser, trustedSequence } = retainedHistory;
         // A fresh explicit instruction can require review even after a draft.
         // Only the original input may delegate that choice to the model.
         const originalInput = this.#d.executionSelection?.inputRevision === state.document.revision;
@@ -907,8 +1002,12 @@ export class CreationRunner {
             continue;
           }
           if(conversationId && c.active_action && this.#d.phaseFeedback && ["revise_document","submit_review"].includes(event.payload.decision.type)) {
-            const request=await findEvent(this.#d.journal,id,value=>event.payload.type==="model.decision"&&value.event_id===event.payload.request_event_id);
-            const feedback=await findEvent(this.#d.journal,id,value=>value.event_id===c.conversation!.binding.message_event_id);
+            const requestId = event.payload.request_event_id;
+            let request: Event | undefined, feedback: Event | undefined;
+            await scan(this.#d.journal,id,value=>{
+              if(value.event_id===requestId) request=value;
+              if(value.event_id===c.conversation!.binding.message_event_id) feedback=value;
+            });
             if(!request||!feedback)throw Error("conversation_original_context_missing");
             const outcome=await new CreationPhaseFeedbackRunner({...this.#d,port:this.#d.phaseFeedback}).run({...input,adopt:{decision:event,request,feedback}});
             if(!outcome)throw Error("conversation_phase_application_unavailable");
@@ -971,6 +1070,8 @@ export class CreationRunner {
           await append(id, { type: state.session.phase === "completed" ? "continuation.finish" : "continuation.yield", ...run, reason: state.session.phase });
           return { status: state.session.phase, reason: state.session.phase };
         }
+        if ("decisionOnly" in retainedHistory) throw Error("decision_missing");
+        const { operationTools, operationSequences, acknowledgedCatalogRevision, outputRepair, feedbackPending, checkpoint } = retainedHistory;
         const recovery=retainedHistory.recovery.snapshot(state.session.current_stage,state.document.revision,this.#d.maxNoProgressRetries??2);
         const rateLimit = retainedHistory.recovery.rateLimit(state.session.current_stage,state.document.revision);
         if (rateLimit?.retryAt === null) {
@@ -1034,6 +1135,7 @@ export class CreationRunner {
         }
         const retryingContext = retainedHistory.rejectedContextBytes !== undefined;
         let turn: CreationTurnV2; let applied: readonly CreationAppliedResourceV1[];
+        let measurement: ReturnType<NonNullable<CreationContextBudgetPort["measure"]>> | undefined;
         try {
           const catalog = resourceChangesPageSchema.parse(resources.catalog);
           const catalogScope = state.session.project_id ? {kind:"project" as const,project_id:state.session.project_id} : {kind:"global" as const};
@@ -1097,8 +1199,7 @@ export class CreationRunner {
           // Verified compact completion facts and the current full browser cursor are essential;
           // older page bodies remain optional history in their original durable journal.
           const selectedObservations=new Set(orderedObservations.filter(row=>row.status!=="succeeded"||essentialFull.has(row.operation_id)||durableIds.has(row.operation_id)));
-          const successes=orderedObservations.filter(row=>row.status==="succeeded"&&!selectedObservations.has(row)&&
-            optionalCreationEvidence(row,latestUser)).slice(-15);
+          const successes = recentCreationEvidence(orderedObservations, selectedObservations, latestUser);
           const { scope, project_id, current_stage, phase, execution_policy } = state.session;
           const planningObservation=retainedHistory.planningObservation;
           const preflight=planningObservation?.payload.type==="planning.preflight" && planningObservation.document_revision===state.document.revision && planningObservation.stage===current_stage && planningObservation.payload.work_id===state.document.id ? planningObservation.payload : undefined;
@@ -1140,11 +1241,25 @@ export class CreationRunner {
               return {status:"blocked",reason};
             }
           }
-          if (!this.#d.context.fits(turn, applied)) throw new Error("context_limit");
+          if (!(measured?.fits ?? this.#d.context.fits(turn, applied))) throw new Error("context_limit");
+          measurement = measured;
+          // The adapter builds the complete provider envelope to measure a candidate.
+          // Keep its measurement with the selected turn, including when an addition fails.
+          const admitCandidate = (candidate: CreationTurnV2, preceding = false) => {
+            const usage = this.#d.context.measure?.(candidate, applied);
+            if (!(usage?.fits ?? this.#d.context.fits(candidate, applied))) return false;
+            if (preceding) {
+              const rejectedBytes = retainedHistory.rejectedContextBytes;
+              if (rejectedBytes !== undefined && (!usage || usage.input_bytes >= rejectedBytes)) return false;
+            } else if (usage && usage.utilization >= .7) return false;
+            turn = candidate;
+            measurement = usage;
+            return true;
+          };
           if(!retryingContext&&retainedHistory.priorRecoveryChat.length){
             try {
               const candidate=parseCreationTurn({...turn,prior_recovery_chat:retainedHistory.priorRecoveryChat});
-              if(this.#d.context.fits(candidate,applied)&&(!this.#d.context.measure||this.#d.context.measure(candidate,applied).utilization<.7))turn=candidate;
+              admitCandidate(candidate);
             } catch { /* Optional prior discussion cannot block the current request. */ }
           }
           const selectedReplies: Event[] = [];
@@ -1152,13 +1267,7 @@ export class CreationRunner {
           if (precedingReply) {
             try {
               const candidate = parseCreationTurn({...turn,messages:messagesWith([precedingReply])});
-              const rejectedBytes = retainedHistory.rejectedContextBytes;
-              const candidateBytes = this.#d.context.measure?.(candidate,applied).input_bytes;
-              if (this.#d.context.fits(candidate,applied) &&
-                  (rejectedBytes === undefined || candidateBytes !== undefined && candidateBytes < rejectedBytes)) {
-                turn = candidate;
-                selectedReplies.push(precedingReply);
-              }
+              if (admitCandidate(candidate, true)) selectedReplies.push(precedingReply);
             } catch { /* An oversized prior reply can be omitted independently of the current answer. */ }
           }
           // Try the working set once. If it exceeds the schema or prompt budget,
@@ -1167,32 +1276,29 @@ export class CreationRunner {
             await recoverySleep(0,input.signal);
             try {
               const candidate = parseCreationTurn({ ...turn, observations: orderedObservations.filter(o => selectedObservations.has(o)||group.includes(o)) });
-              if (this.#d.context.fits(candidate, applied) && (!this.#d.context.measure || this.#d.context.measure(candidate,applied).utilization < .7)) {
-                turn = candidate;
+              if (admitCandidate(candidate)) {
                 group.forEach(row=>selectedObservations.add(row));
                 return true;
               }
             } catch { /* Optional evidence cannot displace required context. */ }
             return false;
           };
-          if (!retryingContext && successes.length && !await admitReads(successes) && successes.length>1) {
-            for (const observation of successes.reverse()) await admitReads([observation]);
-          }
+          if (!retryingContext) await admitRecent(successes.reverse(), admitReads);
           // Optional assistant history only consumes space after all essential state fits.
-          for (const event of retryingContext ? [] : optionalCreationReplies(events,turn,conversationId,precedingReply)) {
-            if (selectedReplies.length === 8) break;
+          const admitReplies = async (group: Event[]) => {
             await recoverySleep(0,input.signal);
             try {
-              const candidate = parseCreationTurn({...turn,messages:messagesWith([...selectedReplies,event])});
-              if (this.#d.context.fits(candidate, applied) && (!this.#d.context.measure || this.#d.context.measure(candidate,applied).utilization < .7)) {
-                turn = candidate;
-                selectedReplies.push(event);
+              const candidate = parseCreationTurn({...turn,messages:messagesWith([...selectedReplies,...group])});
+              if (admitCandidate(candidate)) {
+                selectedReplies.push(...group);
+                return true;
               }
             } catch { /* Prior replies are optional. */ }
-          }
+            return false;
+          };
+          if (!retryingContext) await admitRecent(optionalCreationReplies(events, turn, conversationId, precedingReply), admitReplies, 8 - selectedReplies.length);
         } catch { input.signal.throwIfAborted();if(!conversationId)await append(id, { type: "continuation.yield", ...run, reason: "context_limit" }); return { status: "blocked", reason: "context_limit" }; }
         await recoverySleep(0,input.signal);
-        const measurement = this.#d.context.measure?.(turn, applied);
         const rejectedBytes = retainedHistory.rejectedContextBytes;
         if (rejectedBytes !== undefined && (measurement === undefined || measurement.input_bytes >= rejectedBytes)) {
           if (!conversationId) await append(id, { type:"continuation.yield", ...run, reason:"provider_context_limit" });
@@ -1207,11 +1313,23 @@ export class CreationRunner {
             resource_catalog: turn.resource_catalog, resource_context_issues: turn.resource_context_issues, applied_resources: applied.map(creationAppliedResourceProof) } }), head!.revision);
         if (!request.appended) return { status: "unknown", reason: "model_reply_unknown" };
         const reservedState = await this.state(id); const reservedHead = await this.#d.journal.readHead(id);
-        if (reservedState.revision !== state.revision || reservedHead?.revision !== request.head.revision) {
-          await append(id, { type: "model.failure", ...run, request_event_id: request.event.event_id, message: "Context changed before model invocation" }, request.event);
+        let timing: Awaited<ReturnType<CreationRunner["reserveTime"]>>;
+        let changed = reservedState.revision !== state.revision || reservedHead?.revision !== request.head.revision;
+        if (!changed && !hostDecision) {
+          try {
+            // The reservation must commit against the checked context, not a
+            // later head that may already contain a correction or cancellation.
+            timing = await this.reserveTime(execution, request.event, "model", reservedHead);
+          } catch (error) {
+            if (!(error instanceof CreationJournalError && error.code === "journal_conflict")) throw error;
+            changed = true;
+          }
+        }
+        if (changed) {
+          const result = await this.closeChangedModelRequest(execution, request.event);
+          if (result) return result;
           continue;
         }
-        const timing=hostDecision?undefined:await this.reserveTime(execution,request.event,"model");
         let decision: CreationDecisionV2;
         try {
           decision = parseCreationDecision(yield {
@@ -1293,9 +1411,9 @@ export class CreationRunner {
               }
             }
             if (!retryingContext && error instanceof CreationDecisionOutputFailure && (this.#d.maxNoProgressRetries??2)>0 && latestUser && !outputRepair && !input.signal.aborted) {
-              const current = await this.state(id), currentHead = await this.#d.journal.readHead(id);
+              const current = await this.state(id), currentHistory = await history(this.#d.journal, id, conversationId);
+              const currentHead = currentHistory.snapshotHead ?? await this.#d.journal.readHead(id);
               const currentContinuation = currentHead?.continuation, currentLane = conversationId ? currentContinuation?.conversation : currentContinuation;
-              const currentHistory = await history(this.#d.journal, id, conversationId);
               const time = currentContinuation?.execution_time;
               const sameContext = currentHistory.trustedSequence === trustedSequence && currentHistory.latestUser?.event_id === latestUser.event_id &&
                 canonical(current.document) === canonical(state.document) && current.session.scope === state.session.scope && current.session.project_id === state.session.project_id &&

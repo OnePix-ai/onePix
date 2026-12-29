@@ -22,6 +22,19 @@ function trace(conversation:TaskConversationEventV1[]) {
   });
 }
 afterEach(cleanup);
+it("explains execution timing in the inspector and keeps the reply gap out of the model duration",()=>{
+  const start=model(0),end=model(1,false);
+  start.creation={...start.creation!,timing:{kind:"request_gap",elapsed_ms:244000}};
+  end.creation={...end.creation!,timing:{kind:"model",elapsed_ms:1000,execution_ms:744,other_ms:256}};
+  render(<ConversationTraceButton trace={trace([start,end])} host={undefined}/>);
+  fireEvent.click(screen.getByRole("button",{name:"Trace"}));
+  const inspector=within(screen.getByRole("region",{name:"Record details"}));
+  for(const text of ["1,000 ms","Timed execution","744 ms","Other time","256 ms"])expect(inspector.getByText(text)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button",{name:"Previous record"}));
+  expect(inspector.getByText("Since last reply")).toBeTruthy();
+  expect(inspector.getByText("244,000 ms")).toBeTruthy();
+  expect(inspector.queryByText("Duration")).toBeNull();
+});
 it("shows a rate limit wait under model issues and exposes only the hashed provider request identifier",async()=>{
   const limited:TaskConversationEventV1={...model(1,false),payload:{type:"creation.stage",status:"running",label:"Model request retried",review:false,
     rate_limit:{schema_version:1,http_status:429,attempt:1,outcome:"retrying",reason:"concurrency",model_id:"text-1",request_id_hash:"0123456789ab",delay_ms:1250}}};

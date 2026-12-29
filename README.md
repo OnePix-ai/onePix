@@ -150,6 +150,7 @@ pnpm dev
 | `pnpm build` | 构建桌面应用 |
 | `pnpm typecheck` | TypeScript 类型检查 |
 | `pnpm vitest run <测试路径>` | 运行受影响的测试 |
+| `pnpm test:agent-performance` | 运行 [Agent 本地执行性能回归](docs/development/agent-performance.md) |
 | `pnpm test` | 运行 Vitest 测试集 |
 | `pnpm check` | 类型检查与 Vitest 测试集 |
 | `pnpm verify:task` | 按变更范围选择开发检查 |

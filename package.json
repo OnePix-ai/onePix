@@ -116,6 +116,7 @@
     "test:provider-verification:repeat": "node scripts/run-provider-verification-repeat.mjs",
     "test:desktop-workflows:coverage": "vitest run --config vitest.desktop-workflows.coverage.config.ts",
     "test": "vitest run",
+    "test:agent-performance": "node scripts/run-agent-performance.mjs",
     "test:visual": "playwright test tests/visual/templates.electron.spec.ts",
     "templates:check": "node scripts/compile-templates.mjs --check",
     "templates:write": "node scripts/compile-templates.mjs --write --accept-reviewed-output",

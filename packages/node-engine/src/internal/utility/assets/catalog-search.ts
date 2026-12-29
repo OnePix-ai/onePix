@@ -12,10 +12,13 @@ export async function refreshAssetSearch(input:{
   const {query,publications,scopes,signal}=input;
   const semantic=query.match==="semantic"&&query.name?.trim();
   const metadata=new Map<string,AssetVersionManifestV1["metadata"]>();
-  for(const scope of scopes){
+  signal.throwIfAborted();
+  if(scopes.length)await input.check();
+  const retained=await publications.listRetainedByScope(scopes,signal);
+  for(const [index,scope] of scopes.entries()){
     signal.throwIfAborted();
-    await input.check();
-    const rows=await publications.listRetained(scope);
+    if(index)await input.check();
+    const rows=retained[index]!;
     await input.catalog.rebuild(scope,rows,signal);
     if(semantic)for(const {publication,manifest} of rows){
       if(manifest.metadata)metadata.set(creationAssetReferenceKey(publication.version),manifest.metadata);

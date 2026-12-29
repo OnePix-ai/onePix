@@ -1,11 +1,11 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { mkdtemp, realpath, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { canonicalCreationValue, assetPublicationIntentSchema } from "@onepix/application";
 import { assetPublicationSchema, assetVersionManifestSchema, MANAGED_ASSET_ROOT_ID } from "@onepix/domain";
-import {FileAssetCatalogStore} from "../src/asset-catalog-store.js";
+import {FileAssetCatalogStore, assetCatalogStateSchema} from "../src/asset-catalog-store.js";
 import {FileAssetReferenceStore} from "../src/asset-reference-store.js";
 import { FileAssetPublicationStore } from "../src/asset-publication-store.js";
 import { seedNativeAssetIntent } from "./asset-publication-fixture.js";
@@ -159,4 +159,52 @@ it("discovers an asset project scope after its last published asset is deleted",
  } finally {
   await rm(root,{recursive:true,force:true});
  }
+});
+
+it("[agent-perf] reuses validated catalog parses only for identical envelopes and bounds receipt reads", async () => {
+ const root=await realpath(await mkdtemp(join(tmpdir(),"onepix-asset-batch-")));
+ const store=new FileAssetPublicationStore(root), catalog=new FileAssetCatalogStore(root);
+ const abort=new AbortController(),scope={kind:"global" as const};
+ try {
+  for(const [index,key] of [..."abcdef"].entries()) {
+   const intent=publicationIntent();
+   intent.operation_id+=key;
+   intent.publication_task_id=`task_${key.repeat(26)}`;
+   intent.manifest.asset.asset_id+=key;
+   intent.version={...intent.manifest.asset,digest:hash(intent.manifest)};
+   await store.createIntent(intent);
+   const retained_evidence=await store.retainManagedEvidence(intent,async()=>undefined,async()=>undefined,()=>undefined);
+   const publication=await store.commitReceipt(intent.operation_id,assetPublicationSchema.parse({
+     schema_version:1,operation_id:intent.operation_id,publication_task_id:intent.publication_task_id,
+     source_task_id:intent.source_task_id,source_work:intent.source_work,version:intent.version,
+     root_binding:intent.root_binding,payload_digest:intent.payload_digest,
+     receipt:{outcome:"committed",managed_manifest_digest:intent.payload_digest,retained_evidence},
+   }));
+   await catalog.select(publication,intent.manifest,index,abort.signal);
+  }
+  const parse=vi.spyOn(assetCatalogStateSchema,"parse"), load=store.load.bind(store);
+  let active=0, peak=0;
+  const read=vi.spyOn(store,"load").mockImplementation(async id=>{
+   peak=Math.max(peak,++active);
+   try {return await load(id);} finally {active--;}
+  });
+  const [first]=await store.listRetainedByScope([scope],abort.signal);
+  expect(first).toHaveLength(6);
+  expect(peak).toBe(4);
+  expect(active).toBe(0);
+  expect(await store.listRetainedByScope([scope],abort.signal)).toEqual([first]);
+  expect(read).toHaveBeenCalledTimes(12); // No receipt or availability caching.
+  expect(parse).toHaveBeenCalledTimes(1);
+  const version=first![0]!.publication.version;
+  await new FileAssetReferenceStore(root).beginDeletion(version,"remove_cup",async()=>undefined);
+  await catalog.removeAsset(version,abort.signal);
+  parse.mockClear();
+  await store.listRetainedByScope([scope],abort.signal);
+  expect(parse).toHaveBeenCalledTimes(1);
+  read.mockClear();
+  read.mockImplementationOnce(async()=>{abort.abort();throw Error("cancel");});
+  await expect(store.listRetainedByScope([scope],abort.signal)).rejects.toThrow();
+  expect(active).toBe(0);
+  expect(read.mock.calls.length).toBeLessThanOrEqual(4);
+ } finally { vi.restoreAllMocks(); await rm(root,{recursive:true,force:true}); }
 });

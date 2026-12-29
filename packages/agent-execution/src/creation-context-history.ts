@@ -11,6 +11,29 @@ export function optionalCreationEvidence(row: CreationTurnV2["observations"][num
   return (row.source_event.action_sequence ?? row.source_event.sequence) > latestUser.sequence;
 }
 
+/** Count each exact workspace page only once against the recent evidence window.
+ * Never remove required receipts or infer a location from untrusted file content. */
+export function recentCreationEvidence(rows: CreationTurnV2["observations"],
+    required: ReadonlySet<CreationTurnV2["observations"][number]>, latestUser?: CreationJournalEventV2) {
+  const recent: CreationTurnV2["observations"] = [];
+  const pages = new Map<string, string>();
+  for (let i = rows.length - 1; i >= 0 && recent.length < 15; i--) {
+    const row = rows[i]!;
+    if (row.status !== "succeeded" || !optionalCreationEvidence(row, latestUser)) continue;
+    const location = row.source_event?.workspace_read;
+    if (row.tool.id === "workspace.read" && location && latestUser &&
+        (row.source_event?.action_sequence ?? -1) > latestUser.sequence &&
+        row.output && typeof row.output === "object" && !Array.isArray(row.output) && typeof row.output.text === "string") {
+      const { text, ...metadata } = row.output;
+      const key = JSON.stringify([row.tool.version, location.root_id, location.path, metadata]);
+      if (pages.get(key) === text) continue;
+      pages.set(key, text);
+    }
+    if (!required.has(row)) recent.push(row);
+  }
+  return recent.reverse();
+}
+
 /** Keep the adjacent clarification separately. Command narration from earlier
  * requests is redundant with the receipts and is never evidence of completion. */
 export function optionalCreationReplies(events: readonly CreationJournalEventV2[], turn: CreationTurnV2,

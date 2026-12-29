@@ -4,16 +4,64 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { creationJournalEventSchema } from "@onepix/agent-contracts";
-import { taskSessionSchema } from "@onepix/domain";
+import { conversationTrace, taskSessionSchema } from "@onepix/domain";
 import { FileCreationJournalStore, FileTaskSessionStore } from "@onepix/persistence";
 import { taskConversationTiming } from "../../src/renderer/src/features/tasks/task-conversation-timing.js";
 import { projectTaskConversation } from "../../src/renderer/src/features/tasks/task-conversation-turns.js";
-import { CreationConversationReader, projectCreationConversationEvent } from "../../src/utility/task-session/creation-conversation.js";
+import { createConversationProjection, CreationConversationReader, projectCreationConversationEvent } from "../../src/utility/task-session/creation-conversation.js";
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
 const task = `task_session_${"a".repeat(26)}`;
 const timestamp = "2026-09-09T00:00:00Z";
 const event = (sequence: number, payload: unknown, at = timestamp) => creationJournalEventSchema.parse({ schema_version: 2, task_session_id: task, event_id: `original:${sequence}`, sequence, timestamp: at, document_revision: 1, stage: "brief", payload });
+function timingRows(){
+ const catalog={schema_version:1,scope:{kind:"global"},system_inventory_digest:"a".repeat(64),after_revision:0,through_revision:0,catalog_revision:0,items:[]};
+ const step=(sequence:number,ms:number,payload:object)=>event(sequence,{continuation_id:"run",...payload},new Date(ms).toISOString());
+ return [
+  step(0,0,{type:"assistant.response",decision_event_id:"prev",text:"PRIVATE_MESSAGE",verified_previews:[]}),
+  step(1,244000,{type:"model.request",resource_catalog:catalog,applied_resources:[]}),
+  step(2,245000,{type:"execution.time.reserve",call_event_id:"original:1",kind:"model",reserved_ms:60000}),
+  step(3,270000,{type:"execution.time.settle",call_event_id:"original:1",elapsed_ms:22401}),
+  step(4,287432,{type:"model.decision",request_event_id:"original:1",decision:{
+   schema_version:2,type:"command",tool:{id:"workspace.stat",version:"1.0.0"},input:{},assistant_message:"Read"}}),
+  step(5,300000,{type:"action.intent",decision_event_id:"original:4",operation_id:"op"}),
+  step(6,320000,{type:"execution.time.reserve",call_event_id:"original:5",kind:"tool",reserved_ms:60000}),
+  step(7,392000,{type:"execution.time.settle",call_event_id:"original:5",elapsed_ms:60000}),
+  step(8,425665,{type:"action.observation",action_event_id:"original:5",operation_id:"op",status:"succeeded",output:{text:"PRIVATE_BODY"}}),
+ ];
+}
+it("[agent-perf] links execution timing across live, latest and paged history with no private output",async()=>{
+ const rows=timingRows();
+ const reader=new CreationConversationReader({visit:async(_id,visit)=>{for(const row of rows)await visit(row);}});
+ const live=createConversationProjection("live");
+ const visible=rows.flatMap(row=>live(row,true)??[]);
+ const trace=conversationTrace({task_session_id:task,conversation:visible});
+ const tool={kind:"tool",elapsed_ms:125665,execution_ms:60000,other_ms:65665,at_limit:true};
+ expect(trace.events.map(row=>row.timing)).toEqual([
+  {kind:"request_gap",elapsed_ms:244000},
+  {kind:"model",elapsed_ms:43432,execution_ms:22401,other_ms:21031},undefined,tool,
+ ]);
+ expect(JSON.stringify(trace)).not.toContain("PRIVATE");
+ for(const query of [{latest:true,limit:1},{after_sequence:6}]){
+  expect((await reader.page(task,query)).items).toMatchObject([{sequence:8,creation:{timing:tool}}]);
+ }
+});
+it("omits execution timing across pauses, missing events, unrelated lanes and inconsistent clocks",()=>{
+ const rows=timingRows();
+ const measure=(...events:typeof rows)=>{
+  const live=createConversationProjection("live");
+  return events.map(row=>live(row,true)).at(-1)?.creation?.timing;
+ };
+ const change=(idx:number,patch:object)=>event(idx,{...rows[idx]!.payload,...patch},rows[idx]!.timestamp);
+ expect(measure(rows[0]!,change(1,{continuation_id:"next"}))).toBeUndefined();
+ expect(measure(rows[0]!,change(1,{conversation_id:"nested"}))).toBeUndefined();
+ expect(measure(rows[0]!,event(1,{type:"continuation.resume",continuation_id:"run",reason:"user"}),{...rows[1]!,sequence:2})).toBeUndefined();
+ expect(measure(rows[0]!,{...rows[1]!,sequence:3})).toBeUndefined();
+ expect(measure(rows[1]!,rows[4]!)).toBeUndefined();
+ expect(measure(...rows.slice(1,3),change(3,{conversation_id:"nested"}),rows[4]!)).toBeUndefined();
+ expect(measure(...rows.slice(1,3),change(3,{elapsed_ms:50000}),rows[4]!)).toBeUndefined();
+ expect(measure(...rows.slice(1,4),{...rows[4]!,timestamp:timestamp.replace("2026","1960")})).toBeUndefined();
+});
 it("projects a workspace failure only for the matched workspace action and a public code",()=>{
  const project=(id:string,reason:string,status="failed")=>{
   const decision=event(1,{type:"model.decision",continuation_id:"run",request_event_id:"req",decision:{

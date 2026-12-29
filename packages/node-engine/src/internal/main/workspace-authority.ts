@@ -5,7 +5,7 @@ import {creationManagementEvidence} from "../utility/resources/resource-manageme
 import {assetWorkspaceCommandSchema,assetWorkspaceAdmissionSchema,type AssetWorkspaceCommandV1,type AssetWorkspaceAdmissionV1} from "@onepix/agent-contracts";
 import {creationAssetReferenceKey,MANAGED_ASSET_ROOT_ID,assetRootBindingSchema,assetVersionRefSchema,sameResourceScope,taskOwnershipScope,type AssetVersionRefV1,type ResourceScope} from "@onepix/domain";
 import {FileAssetPublicationStore,FileAssetCatalogStore,FileAssetReferenceStore} from "@onepix/persistence";
-import {resolveActivatedCreationIntent,resolveActivatedCreationIntentFromEvents} from "../creation-intent-authority.js";
+import {resolveActivatedCreationIntentFromEvents} from "../creation-intent-authority.js";
 import { creationModelIdentitySchema } from "../creation-model-identity.js";
 import { verifyCreationConversationAction } from "@onepix/agent-execution";
 import { createHash, randomBytes } from "node:crypto";
@@ -181,6 +181,11 @@ export class WorkspaceAuthority {
     return { original, source, state, metadata };
   }
   /** Exact activated execution intent is distinct from the immutable source/root owner. */
+  async #journalSnapshot(id:TaskSessionId) {
+    const snapshot = await this.#journal.snapshot(id,{maxEvents:10000,error:"workspace_journal_limit"});
+    if (snapshot.events.length > 10000) throw Error("workspace_journal_limit");
+    return snapshot;
+  }
   async #executionOriginal(id:TaskSessionId,action:Action,events:readonly CreationJournalEventV2[],original:CreationInitializationV2|CreationAdmissionV2){
     if(!events.some(event=>event.payload.type==="continuation.start"&&event.payload.continuation_id===action.payload.continuation_id))throw Error("workspace_action_mismatch");
     const intent=await resolveActivatedCreationIntentFromEvents({root:this.options.root,journal:this.#journal,initializations:this.#initializations,admissions:this.#admissions},id,events,action.payload.continuation_id);
@@ -254,9 +259,7 @@ export class WorkspaceAuthority {
     signal.throwIfAborted();
     const id = taskSessionIdSchema.parse(request.session_id), owner = phase === "execute" ? await this.#owner(id) : await this.#prepareOwner(id, false, false);
     const { original, state, metadata } = await this.#original(id);
-    const head = await this.#journal.readHead(id);
-    const events: CreationJournalEventV2[] = [];
-    await this.#journal.visit(id, event => { if (events.length >= 10000) throw Error("workspace_journal_limit"); events.push(event); });
+    const {head, events} = await this.#journalSnapshot(id);
     const action = assertWorkspaceJournalAction(request, events, state, head, phase);
     const execution=await this.#executionOriginal(id,action,events,original);
     const decision = events.find(event => action.payload.type === "action.intent" && event.event_id === action.payload.decision_event_id);
@@ -331,7 +334,16 @@ export class WorkspaceAuthority {
     if ((phase !== "lookup" || trialProofs.length>0) && latest?.revision !== head?.revision) throw Error("workspace_action_stale");
     signal.throwIfAborted();
     const operations: WorkspaceOperation[] = ["list", "stat", "search", "read", ...(execution.local_tool_policy?.workspace_mutations ?? []).map(ref => ref.id.slice("workspace.".length) as WorkspaceOperation)];
-    if(trialProofs.length){const currentOwner=await this.#owners.get(id),current=await this.#original(id);if(hash(currentOwner)!==hash(owner)||hash(current.state)!==hash(state))throw Error("skill_trial_workspace_original_mismatch");}
+    // A permission change only updates the owner file. An unchanged journal
+    // cannot authorize a commit after a user has changed a path grant.
+    if(trialProofs.length){
+      const current=await this.#original(id), currentOwner=await this.#owners.get(id);
+      if(!currentOwner||hash(currentOwner)!==hash(owner)||hash(current.state)!==hash(state))throw Error("skill_trial_workspace_original_mismatch");
+    } else if(phase!=="lookup"){
+      const currentOwner=await this.#owners.get(id);
+      if(!currentOwner || hash(currentOwner)!==hash(owner))throw Error("workspace_not_authorized");
+    }
+    signal.throwIfAborted();
     return { ...(trial_setup?{trial_setup}:{}),...(trial_setup_guard?{trial_setup_guard}:{}),scope: owner.scope, lease_id: owner.scope.kind === "project" ? owner.scope.project_id : "project_00000000000000000000000000",
       operation_id: hash({ task_session_id: id, operation_id: action.payload.operation_id }),
       grant: { schema_version: 1, grant_id: `grant_${hash({ id, original: original.identity_digest }).slice(0, 32)}`, root_id: owner.root_id,
@@ -378,9 +390,9 @@ export class WorkspaceAuthority {
   async assetDirectoryAdmission(request:{session_id:string;read_version?:AssetVersionRefV1|undefined},signal:AbortSignal){
     // Catalog metadata is independent of the original filesystem mount. A stale
     // root cannot authorize media reads, and must not block unrelated dialogue.
-    signal.throwIfAborted();const id=taskSessionIdSchema.parse(request.session_id),owner=await this.#sourceOwner(id,false),{original,state}=await this.#original(id),head=await this.#journal.readHead(id);
+    signal.throwIfAborted();const id=taskSessionIdSchema.parse(request.session_id),owner=await this.#sourceOwner(id,false),{original,state}=await this.#original(id),{head,events}=await this.#journalSnapshot(id);
     if(owner.revoked||owner.source_read_revoked)throw Error("asset_source_scope_denied");
-    const activated=head?.continuation?await resolveActivatedCreationIntent({root:this.options.root,journal:this.#journal,initializations:this.#initializations,admissions:this.#admissions},id,head.continuation.continuation_id):undefined;
+    const activated=head?.continuation?await resolveActivatedCreationIntentFromEvents({root:this.options.root,journal:this.#journal,initializations:this.#initializations,admissions:this.#admissions},id,events,head.continuation.continuation_id):undefined;
     const scopes = assetManagementReadScopes(owner.scope, (activated?.grant ?? original).local_tool_policy);
     let sourceRoot: import("@onepix/domain").AssetPublicationV1["root_binding"] | undefined;
     let sourceRootUnavailable = false;
@@ -426,10 +438,9 @@ export class WorkspaceAuthority {
     if(owner.revoked||owner.source_read_revoked)throw Error("asset_scope_denied");
     const memoryKey=hash({session_id:id,action_id:request.action_id,command,read_version:request.read_version??null});
     if(!request.preflight_only){const remembered=await this.#rememberedAssetAdmission(memoryKey,request,owner,original,state,signal);if(remembered)return remembered;}
-    const head=await this.#journal.readHead(id);
+    const {head,events}=await this.#journalSnapshot(id);
     if(!head)throw Error("asset_action_stale");
     if(owner.revoked||owner.source_read_revoked)throw Error("asset_scope_denied");
-    const events:CreationJournalEventV2[]=[];await this.#journal.visit(id,event=>{if(events.length>=10000)throw Error("workspace_journal_limit");events.push(event);});
     const action=events.find(event=>event.event_id===request.action_id);if(action?.payload.type!=="action.intent")throw Error("asset_action_mismatch");
     const payload=action.payload,decision=events.find(event=>event.event_id===payload.decision_event_id);
     if(decision?.payload.type!=="model.decision"||decision.payload.decision.type!=="command"||decision.payload.decision.tool.id!==`assets.${command.operation}`||decision.payload.decision.tool.version!=="1.0.0"||hash(assetWorkspaceCommandSchema.parse(decision.payload.decision.input))!==hash(command))throw Error("asset_action_mismatch");
@@ -481,9 +492,8 @@ export class WorkspaceAuthority {
   async sourceAdmission(request:{session_id:string;action_id:string;import_operation_id:string},signal:AbortSignal){
     signal.throwIfAborted();
     const id=taskSessionIdSchema.parse(request.session_id),owner=await this.#sourceOwner(id);
-    const {original,state}=await this.#original(id),head=await this.#journal.readHead(id);
+    const {original,state}=await this.#original(id),{head,events}=await this.#journalSnapshot(id);
     if(owner.revoked||!original.local_tool_policy?.source_mutations?.some(v=>v.id==="creation.source.adopt"))throw Error("source_adoption_not_authorized");
-    const events:CreationJournalEventV2[]=[];await this.#journal.visit(id,e=>{if(events.length>=10000)throw Error("workspace_journal_limit");events.push(e);});
     const action=events.find(e=>e.event_id===request.action_id);
     if(action?.payload.type!=="action.intent")throw Error("source_adoption_action_mismatch");
     const actionPayload=action.payload,decision=events.find(e=>e.event_id===actionPayload.decision_event_id);
@@ -523,10 +533,9 @@ export class WorkspaceAuthority {
   /** A new current action inspects only the exact original source; no imported snapshot is replaced. */
   async sourceRefresh(request:{session_id:string;action_id:string;adoption_id:string;expected_revision:number},signal:AbortSignal){
     signal.throwIfAborted();
-    const id=taskSessionIdSchema.parse(request.session_id),owner=await this.#prepareOwner(id,false,false),{original,state}=await this.#original(id),head=await this.#journal.readHead(id);
+    const id=taskSessionIdSchema.parse(request.session_id),owner=await this.#prepareOwner(id,false,false),{original,state}=await this.#original(id),{head,events}=await this.#journalSnapshot(id);
     if(owner.revoked||!original.local_tool_policy?.source_mutations?.some(v=>v.id==="creation.source.refresh"))throw Error("source_refresh_not_authorized");
     const input=creationSourceRefreshInputSchema.parse({schema_version:1,adoption_id:request.adoption_id,expected_revision:request.expected_revision});
-    const events:CreationJournalEventV2[]=[];await this.#journal.visit(id,e=>{if(events.length>=10000)throw Error("workspace_journal_limit");events.push(e);});
     const action=events.find(e=>e.event_id===request.action_id);
     if(action?.payload.type!=="action.intent")throw Error("source_refresh_action_mismatch");
     const actionPayload=action.payload,decision=events.find(e=>e.event_id===actionPayload.decision_event_id);

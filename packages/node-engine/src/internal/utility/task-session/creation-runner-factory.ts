@@ -24,7 +24,8 @@ import {creationDurableActionEvidence} from "./creation-durable-action-evidence.
 import {readCreationNativeOutcome} from "./creation-native-outcome.js";
 import { assertSkillTrialCaseInput, type TrialCommandInputValidator } from "../resources/skill-trial-bindings.js";
 import { currentCreationIntent, intentDigest } from "./creation-intent.js";
-import { FileCreationIntentStore, FileSkillEvaluationTrialStore } from "@onepix/persistence";
+import { FileSkillEvaluationTrialStore } from "@onepix/persistence";
+import { resolveActivatedCreationIntentFromEvents } from "../../creation-intent-authority.js";
 import type { CreationIntentGrantV2 } from "@onepix/agent-contracts";
 import { DesktopCreationLiveStage, matchesRetainedAudioDelta } from "./creation-live-stage.js";
 import { retainedFinalAudioBase } from "./creation-retained-final-audio.js";
@@ -215,17 +216,33 @@ export class DesktopCreationRunnerFactory {
     const original = ownership;
     const originalComposition="agent_composition" in original?original.agent_composition:source==="admission"?metadata.agent_composition:undefined;
     const originalBytes = canonicalCreationValue(original);
-    const verifyOwner = async (current: CreationStateV2) => {
+    type ExecutionJournalProjection = Readonly<{head:Awaited<ReturnType<typeof entry.journal.readHead>>;events:readonly CreationJournalEventV2[]}>;
+    // Never carry a projection between admissions. The store reads both the
+    // head and frozen events as one verified snapshot, including on revalidation.
+    const project = async (limit?:{maxEvents:number;error:string}):Promise<ExecutionJournalProjection> => {
+      if (entry.journal.snapshot) return entry.journal.snapshot(id,limit);
+      const head=await entry.journal.readHead(id),events:CreationJournalEventV2[]=[];
+      await entry.journal.visit(id,event=>{
+        if(limit && events.length>=limit.maxEvents)throw Error(limit.error);
+        events.push(event);
+      });
+      if ((head?.event_count??0)!==events.length) throw Error("creation_resource_action_changed");
+      return {head, events:Object.freeze(events)};
+    };
+    const verifyOwner = async (current: CreationStateV2, projection?: ExecutionJournalProjection) => {
       const latest = await entry.dependencies.metadata.get(id);
-      const stored = source === "intent" ? await new FileCreationIntentStore(entry.dependencies.root).get(original.operation_id) : source === "initialization" ? await entry.initializations.get(id) : await entry.admissions.get(original.operation_id);
+      const evidence = source === "intent" ? projection ?? await project() : undefined;
+      const selected = evidence && await resolveActivatedCreationIntentFromEvents({
+        root:entry.dependencies.root,journal:entry.journal,initializations:entry.initializations,admissions:entry.admissions,
+      },id,evidence.events,requested.continuation_id);
+      const stored = source === "intent" ? selected?.grant : source === "initialization" ? await entry.initializations.get(id) : await entry.admissions.get(original.operation_id);
       if (!stored || canonicalCreationValue(stored) !== originalBytes || current.session.task_session_id !== id ||
           original.task_session_id !== id || latest?.task_session_id !== id ||
           current.session.scope !== original.scope || current.session.project_id !== original.project_id ||
           latest.project_id !== original.project_id || current.document.id !== original.document.id) throw Error("creation_local_tool_owner_mismatch");
       if (source === "intent") {
-        const selected=await currentCreationIntent(entry,id,requested.continuation_id);
         if(!selected||selected.grant.identity_digest!==original.identity_digest||intentDigest(latest.agent_composition)!==intentDigest(selected.grant.agent_composition))throw Error("creation_intent_owner_changed");
-        await entry.journal.visit(id,event=>{if(event.payload.type==="control.notice"&&event.payload.text==="The user cancelled future progression."&&event.sequence>selected.activation.sequence)throw Error("creation_cancelled_requires_new_intent");});
+        if(evidence!.events.some(event=>event.payload.type==="control.notice"&&event.payload.text==="The user cancelled future progression."&&event.sequence>selected.activation.sequence))throw Error("creation_cancelled_requires_new_intent");
       } else if (source === "initialization") {
         const { schema_version: _schema, identity_digest, created_at: _created, ...input } = creationInitializationSchema.parse(stored);
         if (digest(input) !== identity_digest) throw Error("creation_local_tool_identity_mismatch");
@@ -339,11 +356,11 @@ export class DesktopCreationRunnerFactory {
         if(!executionOpen||access.actor!=="agent"||canonicalCreationValue(access.task_scope)!==canonicalCreationValue(scope))throw Error("creation_skill_original_owner_mismatch");
         signal.throwIfAborted();await verifyOwner((await entry.sessions.get(id))!);
         const workspace = await this.dependencies.workspaceGrant?.(id);
-        const current = await entry.journal.readHead(id);
+        const projection=await project(),current=projection.head;
         if ((current?.continuation?.status !== "active" && !current?.continuation?.conversation) || current.continuation.continuation_id !== requested.continuation_id) throw Error("trial_context_closed");
-        await verifyOwner((await entry.sessions.get(id))!);
-        let message="";
-        await entry.journal.visit(id,event=>{if(event.payload.type==="user.message")message=event.payload.text;});
+        await verifyOwner((await entry.sessions.get(id))!,projection);
+        const user=projection.events.findLast(event=>event.payload.type==="user.message");
+        const message=user?.payload.type==="user.message"?user.payload.text:"";
         const {tools,grant}=await restrictTools(message);
         const permitted = tools.filter(command => {
           if (command.side_effect==="compute" || command.side_effect==="auxiliary") return false;
@@ -368,11 +385,17 @@ export class DesktopCreationRunnerFactory {
         await execution.revalidate();const grants=await readSkillGrants(execution.access);await execution.revalidate();return grants;
       };
       let continuation: CreationJournalEventV2 | undefined;
-      type ExecutionJournalProjection = Readonly<{head:Awaited<ReturnType<typeof entry.journal.readHead>>;events:readonly CreationJournalEventV2[]}>;
+      // A command may read its own receipt during dispatch. The registry keeps
+      // the task object across such calls. Retain only its operation identity,
+      // never a grant or a caller-provided flag, scoped to this runner.
+      const dispatches=new WeakMap<AgentCommandRunContext["task"],string>();
       const context = async (current:CreationStateV2, currentSignal:AbortSignal, purpose:Parameters<CreationRunnerDependencies["authorization"]["resolve"]>[2], projection?:ExecutionJournalProjection): Promise<AgentCommandRunContext> => {
         currentSignal.throwIfAborted();
-        await verifyOwner(current);
-        const head = projection ? projection.head : await entry.journal.readHead(id);
+        if (!projection) {
+          projection=await project();
+          await verifyOwner(current,projection);
+        }
+        const head = projection.head;
         const cursor = head?.continuation;
         if (!cursor || cursor.status !== "active" && !cursor.conversation) throw Error("creation_local_tool_continuation_required");
         if(cursor.continuation_id!==requested.continuation_id)throw Error("creation_local_tool_continuation_mismatch");
@@ -398,8 +421,7 @@ export class DesktopCreationRunnerFactory {
             if (purpose.kind === "command" && payload.operation_id === purpose.operation_id) { originalAction = event; commandOrdinal = commandCalls; }
           }
         };
-        if(projection)projection.events.forEach(projectEvent);
-        else await entry.journal.visit(id,projectEvent);
+        projection.events.forEach(projectEvent);
         if (!start || start.payload.type !== "continuation.start" || start.payload.model_call_limit !== cursor.model_call_limit || start.payload.tool_call_limit !== cursor.tool_call_limit) throw Error("creation_local_tool_continuation_mismatch");
         if (continuation && canonicalCreationValue(start) !== canonicalCreationValue(continuation)) throw Error("creation_local_tool_continuation_mismatch");
         continuation ??= start;
@@ -455,22 +477,21 @@ export class DesktopCreationRunnerFactory {
         const executionSignal=raw.signal;
         executionSignal.throwIfAborted();
         if(!executionOpen)throw Error("creation_resource_execution_closed");
-        const owned=snapshotResourceOwnerInput({task:raw.task,approval:raw.approval,autonomy:raw.autonomy,request:raw.request},executionDataSchema);
+        const task=raw.task,dispatchOperation=dispatches.get(task);
+        const owned=snapshotResourceOwnerInput({task,approval:raw.approval,autonomy:raw.autonomy,request:raw.request},executionDataSchema);
         if(!researchCommands.has(owned.request.command.id)&&!owned.request.command.id.startsWith("resources.") && !owned.request.command.id.startsWith("workspace.") && !owned.request.command.id.startsWith("assets.") && !["creation.review.delegate","creation.compute","creation.sessions.search","creation.files.read","creation.source.adopt","creation.source.refresh","creation.screenplay.revise","creation.caption.restore","creation.quality.review","creation.quality.repair","creation.production.samples","creation.series.impact","creation.fonts.search","creation.fonts.pin",creationMediaInspectReference.id].includes(owned.request.command.id))throw Error("creation_local_command_required");
         const current=await entry.sessions.get(id);
         executionSignal.throwIfAborted();
         if(!current)throw Error("creation_resource_owner_missing");
-        await verifyOwner(current);
-        const head=freezeCopy(await entry.journal.readHead(id)),active=head?.continuation;
+        const projection=await project();
+        await verifyOwner(current,projection);
+        const head=projection.head,active=head?.continuation;
         const nested=active?.conversation?.active_action && owned.request.command_id===`cmd_${active.conversation.active_action.event_id.replaceAll("-","")}` ? active.conversation : undefined;
         const lane=nested??active;
         if(!active||!nested&&active.status!=="active"||active.continuation_id!==requested.continuation_id||!lane?.active_action)throw Error("creation_resource_continuation_mismatch");
         let action:CreationJournalEventV2|undefined,decision:CreationJournalEventV2|undefined,start:CreationJournalEventV2|undefined;
         const requests=new Map<string,CreationJournalEventV2>();let latestIntent=-1;let user:CreationJournalEventV2|undefined;
-        const projectedEvents:CreationJournalEventV2[]=[];
-        await entry.journal.visit(id,event=>{
-          // The store supplies detached frozen events; use them only after full validation fulfills.
-          projectedEvents.push(event);
+        projection.events.forEach(event=>{
           const p=event.payload;
           if(p.type==="user.message"||p.type==="control.notice")latestIntent=Math.max(latestIntent,event.sequence);
           if(p.type==="model.request"&&p.continuation_id===requested.continuation_id)requests.set(event.event_id,event);
@@ -483,11 +504,14 @@ export class DesktopCreationRunnerFactory {
         const originalRequest=requests.get(decision.payload.request_event_id),requestSequence=originalRequest?.sequence;
         if(nested&&(action.payload.conversation_id!==nested.conversation_id||decision.payload.conversation_id!==nested.conversation_id||originalRequest?.payload.type!=="model.request"||originalRequest.payload.conversation_id!==nested.conversation_id||!user||user.payload.type!=="user.message"||user.sequence!==nested.binding.message_sequence||digest(user)!==nested.binding.message_digest||digest(model.identity)!==nested.binding.model_digest))throw Error("creation_conversation_identity_mismatch");
         if(requestSequence===undefined||phase!=="lookup"&&latestIntent>requestSequence)throw Error("creation_resource_original_intent_changed");
-        // Private to this resolution; each revalidate obtains a new head and complete projection.
-        const projection:ExecutionJournalProjection=Object.freeze({head,events:Object.freeze(projectedEvents)});
-        const author=await context(current,executionSignal,{kind:"command",phase:phase==="lookup"?"lookup":"dispatch",operation_id:action.payload.operation_id,tool:decision.payload.decision.tool},projection);
+        // A nested lookup carries the narrower dispatch list. Recompute that
+        // exact authority while keeping the operation itself read-only. A new
+        // recovery lookup still requires the full original receipt authority.
+        if(dispatchOperation!==undefined&&dispatchOperation!==action.payload.operation_id)throw Error("creation_resource_authority_mismatch");
+        const author=await context(current,executionSignal,{kind:"command",phase:phase==="lookup"&&dispatchOperation===undefined?"lookup":"dispatch",operation_id:action.payload.operation_id,tool:decision.payload.decision.tool},projection);
         const authority={task:author.task,approval:author.approval,autonomy:author.autonomy};
         if(canonicalCreationValue(authority)!==canonicalCreationValue({task:owned.task,approval:owned.approval,autonomy:owned.autonomy}))throw Error("creation_resource_authority_mismatch");
+        if(dispatchOperation!==undefined)dispatches.set(owned.task,dispatchOperation); // revalidate() uses the detached snapshot
         const descriptor=registry.snapshot().find(item=>item.id===owned.request.command.id&&item.version===owned.request.command.version);
         if(phase==="lookup"&&!descriptor?.has_read_only_lookup)throw Error("creation_resource_lookup_unavailable");
         if(phase==="reconcile"&&descriptor?.idempotency!=="keyed")throw Error("creation_resource_reconcile_unavailable");
@@ -497,11 +521,15 @@ export class DesktopCreationRunnerFactory {
         if(phase!=="lookup"&&(current.document.revision!==action.document_revision||current.session.current_stage!==action.stage||(!nested&&current.session.phase!=="working")))throw Error("creation_resource_original_work_changed");
         if(nested&&phase!=="lookup"&&(current.revision!==nested.binding.state_revision+(current.model_calls?.length??0)-(nested.binding.model_call_count??0)+(current.tool_calls?.length??0)-(nested.binding.tool_call_count??0)||digest(current.document)!==nested.binding.work_digest||digest(current.session.pending_review??null)!==nested.binding.review_digest||digest(current.session.execution_policy)!==nested.binding.policy_digest||digest({scope:current.session.scope,project_id:current.session.project_id??null})!==nested.binding.scope_digest||current.session.phase!==nested.binding.phase||descriptor?.side_effect==="external-cost"))throw Error("creation_conversation_work_changed");
         executionSignal.throwIfAborted();
+        const finalState=await entry.sessions.get(id);if(!finalState)throw Error("creation_resource_owner_missing");
+        const finalProjection=phase==="lookup"&&source==="intent"?await project():projection;
+        await verifyOwner(finalState,finalProjection);
+        // Authorization may await I/O. Check for cancellation or a superseding
+        // message after it completes, before releasing the command to the host.
         const latest=await entry.journal.readHead(id);
+        if(source==="intent"&&phase==="lookup"&&latest?.revision!==finalProjection.head?.revision)throw Error("creation_resource_action_changed");
         const finalLane=nested?latest?.continuation?.conversation:latest?.continuation;
         if((!nested&&latest?.continuation?.status!=="active")||latest?.continuation?.continuation_id!==requested.continuation_id||finalLane?.active_action?.event_id!==action.event_id||finalLane.active_decision?.event_id!==decision.event_id)throw Error("creation_resource_action_changed");
-        const finalState=await entry.sessions.get(id);if(!finalState)throw Error("creation_resource_owner_missing");
-        await verifyOwner(finalState);
         if(phase!=="lookup") {
           if(latest.revision!==head!.revision||finalState.revision!==current.revision)throw Error("creation_resource_action_changed");
           const reservation=policy?.schema_version===2?latest.continuation?.execution_time?.reservations.find(item=>item.call_event_id===lane.active_action!.event_id):undefined;
@@ -511,7 +539,7 @@ export class DesktopCreationRunnerFactory {
         }
         executionSignal.throwIfAborted();if(!executionOpen)throw Error("creation_resource_execution_closed");
         const taskScope:ResourceScope=original.project_id===undefined?{kind:"global"}:{kind:"project",project_id:original.project_id};
-        const management_evidence=creationManagementEvidence(id,taskScope,projectedEvents,requestSequence);
+        const management_evidence=creationManagementEvidence(id,taskScope,projection.events,requestSequence);
         const allow_global_write=!!management_evidence&&hasCreationManagementIntent(management_evidence.message)&&(taskScope.kind==="global"||/全局|global/iu.test(management_evidence.message));
         const access:ResourceAccessContext={actor:"agent",task_scope:taskScope,allow_global:true,allow_global_write};
         const resource_operation_id=management_evidence&&/^resources\.(knowledge|style|skill)\.mutate$/u.test(owned.request.command.id)?creationManagementOperation(management_evidence,resourceManagementMutationSlot(owned.request.command.id,owned.request.input)):owned.request.idempotency_key===undefined?undefined:`resource_operation_${createHash("sha256").update(JSON.stringify(["resource-agent-operation-v1",owned.request.task_id,owned.request.command,owned.request.idempotency_key])).digest("hex")}`;
@@ -519,11 +547,11 @@ export class DesktopCreationRunnerFactory {
       };
       const operations = stages.operations();
       const trials = new FileSkillEvaluationTrialStore(entry.dependencies.root);
-      const admittedTrial = async (documentRevision:number) => {
+      const admittedTrial = async (documentRevision:number,events:readonly CreationJournalEventV2[]) => {
         const decisions = new Map<string,CreationJournalEventV2>();
         const actions = new Map<string,CreationJournalEventV2>();
         const settled:CreationJournalEventV2[]=[];
-        await entry.journal.visit(id,event=>{
+        events.forEach(event=>{
           const p=event.payload;
           if (!("continuation_id" in p) || p.continuation_id!==requested.continuation_id) return;
           if (p.type==="model.decision") decisions.set(event.event_id,event);
@@ -566,14 +594,15 @@ export class DesktopCreationRunnerFactory {
           },
           resolve: async (current, cursor) => {
             signal.throwIfAborted();
-            await verifyOwner(current);
+            const projection=await project({maxEvents:10000,error:"creation_source_context_limit"}),sourceEvents=projection.events;
+            if(sourceEvents.length>10000)throw Error("creation_source_context_limit");
+            await verifyOwner(current,projection);
             const latest = await entry.dependencies.metadata.get(id);
             if (!latest || latest.project_id !== original.project_id) throw Error("creation_session_missing");
-            const sourceEvents:CreationJournalEventV2[]=[];await entry.journal.visit(id,event=>{if(sourceEvents.length>=10000)throw Error("creation_source_context_limit");sourceEvents.push(event);});
-            const latestUser=sourceEvents.filter(event=>event.payload.type==="user.message").at(-1);
+            const latestUser=sourceEvents.findLast(event=>event.payload.type==="user.message");
             const queryText=(latestUser?.payload.type==="user.message"?latestUser.payload.text+" ":"")+current.document.brief.objective;
             let query="",queryBytes=0;for(const character of queryText){const size=new TextEncoder().encode(character).byteLength;if(queryBytes+size>2048)break;query+=character;queryBytes+=size;}
-            const trial=await admittedTrial(current.document.revision);
+            const trial=await admittedTrial(current.document.revision,sourceEvents);
             const resolved = await entry.dependencies.resources?.resolve(latest, { purpose:"context",query,max_context_bytes:128*1024,boundResources:current.document.resource_bindings,...(current.document.style_selection?{boundStyleSelection:current.document.style_selection}:{}),signal, original: current.session, stage: current.session.current_stage, skillGrants:readSkillGrants, ...(trial?{trial}:{}) });
             const scope: ResourceScope = original.project_id ? {kind:"project",project_id:original.project_id} : {kind:"global"};
             const catalog = await this.dependencies.catalogChanges(scope,cursor);
@@ -771,7 +800,12 @@ export class DesktopCreationRunnerFactory {
           }
         }},
         authorization: {
-          resolve:(current,active,purpose)=>this.dependencies.assemblyDiagnostic&&purpose.kind==="context"?this.dependencies.assemblyDiagnostic.run("authorization.context",()=>context(current,active,purpose)):context(current,active,purpose)
+          resolve:async(current,active,purpose)=>{
+            if(this.dependencies.assemblyDiagnostic&&purpose.kind==="context")return this.dependencies.assemblyDiagnostic.run("authorization.context",()=>context(current,active,purpose));
+            const issued=await context(current,active,purpose);
+            if(purpose.kind==="command"&&purpose.phase==="dispatch")dispatches.set(issued.task,purpose.operation_id);
+            return issued;
+          }
         },
         context: {
           fits: (turn, resources) => model.decisions.fitsContext!(turn, resources),

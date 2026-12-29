@@ -74,7 +74,7 @@ describe("Red Cliff feedback and continuation replay",()=>{
   after.audio_tracks[0]!.locked=true;
   expect(()=>assertFocusedFeedbackRevision(before,after,focus)).toThrow("feedback_scope_exceeded");
  });
- it("binds screenshot feedback to its exact render and does not relocate a stale or ambiguous render",async()=>{
+ it("[agent-perf] binds screenshot feedback to its exact render and does not relocate a stale or ambiguous render",async()=>{
   const state=example();
   const document=state.document as VideoCreationDocumentV2;
   const output=artifactRefSchema.parse({schema_version:1,id:`art_${"a".repeat(26)}`,kind:"video",task_id:"task_red_cliff",digest:"b".repeat(64)});
@@ -86,10 +86,16 @@ describe("Red Cliff feedback and continuation replay",()=>{
   state.quality_reports=[{report_id:"report_red_cliff",report_digest:"a".repeat(64),document_revision:11,output}];
   const archived=structuredClone(document);
   document.revision=12;
-  const store={getDocument:async()=>archived};
-  await expect(feedbackFocusForState(state,request,store)).resolves.toMatchObject({shot_ids:["chibi-04a"]});
+  let reads = 0;
+  const store={getDocument:async()=>{ reads++; return archived; }};
+  const next = structuredClone(images[0]!);
+  next.frame!.frame_index = 1725;
+  next.frame!.timestamp_ms = 57500;
+  await expect(feedbackFocusForState(state,{...request,images:[...images, next]},store)).resolves.toMatchObject({shot_ids:["chibi-04a"],frames:[1710,1725]});
+  expect(reads).toBe(1);
   document.timeline.clips[0]!.source_in_frame=1;
   await expect(feedbackFocusForState(state,request,store)).resolves.toBeUndefined();
+  expect(reads).toBe(2);
   expect(deriveFeedbackFocus(document,{text:"把 47-49s 的对白和字幕补上"})).toEqual({kind:"mixed",frames:[1410,1470],shot_ids:["chibi-03b"],audio_ranges:[{start_frame:1410,duration_frames:60}]});
   expect(deriveFeedbackFocus(document,{text:"把 57 秒的对白和全片音量都调一下"})).toBeUndefined();
  });

@@ -4,7 +4,7 @@ import { z } from "zod";
 import { assetPublicationSchema, MANAGED_ASSET_ROOT_ID, taskIdSchema, type AssetPublicationV1, type AssetReferenceEdgeV1 } from "@onepix/domain";
 import {assetLocationBindingSchema, type AssetLocationBindingV1, assetPublicationIntentSchema, type AssetPublicationIntentV1, type AssetPublicationStore } from "@onepix/application";
 import { assetCatalogStateSchema } from "./asset-catalog-store.js";
-import { canonicalAgentJson, listAgentRecords, withAgentRecordLease, writeAgentRecord } from "./agent-record-file.js";
+import { AgentRecordParseCache, canonicalAgentJson, listAgentRecords, withAgentRecordLease, writeAgentRecord } from "./agent-record-file.js";
 import { FileAssetReferenceStore } from "./asset-reference-store.js";
 const namespace = "asset-publications-v1";
 const evidenceNamespace = "asset-native-evidence-v1";
@@ -57,6 +57,13 @@ function assertProof(intent: AssetPublicationIntentV1, proof: z.infer<typeof nat
  const projectId = intent.root_binding.scope.kind === "project" ? intent.root_binding.scope.project_id : "project_00000000000000000000000000";
  if (proof.task_id !== intent.publication_task_id || proof.output_owner_task_id !== intent.publication_task_id || proof.manifest_sha256 !== intent.payload_digest || proof.expected_root_identity !== intent.root_binding.identity || proof.expected_project_revision !== intent.root_binding.revision || proof.project_id !== projectId) throw Error("asset_publication_native_mismatch");
 }
+function parsePublicationRecord(raw: unknown) {
+   const id=z.object({id:z.string()}).passthrough().parse(raw).id;
+   if(id.startsWith("catalog:"))return{id,catalog:assetCatalogStateSchema.parse(raw)};
+   if(id.startsWith("location:")){z.object({id:z.string(),location:assetLocationBindingSchema}).strict().parse(raw);return{id};}
+   if(id.startsWith("task-index:")){taskIndexSchema.parse(raw);return{id};}
+   const state=stateSchema.parse(raw);assertIntent(state.intent);return{id,state};
+}
 /** Durable owner records and commit evidence are outside deletable task histories. */
 export class FileAssetPublicationStore implements AssetPublicationStore {
  readonly root:string;
@@ -82,14 +89,11 @@ export class FileAssetPublicationStore implements AssetPublicationStore {
    return value;
   });
  }
+ // The cache holds frozen parsing results keyed by the verified record
+ // digest only. Each scan still validates the directory, names and bytes.
+ readonly #parsed = new AgentRecordParseCache<ReturnType<typeof parsePublicationRecord>>();
  private scanRecords(){
-  return listAgentRecords(this.root,namespace,(raw)=>{
-   const id=z.object({id:z.string()}).passthrough().parse(raw).id;
-   if(id.startsWith("catalog:"))return{id,catalog:assetCatalogStateSchema.parse(raw)};
-   if(id.startsWith("location:")){z.object({id:z.string(),location:assetLocationBindingSchema}).strict().parse(raw);return{id};}
-   if(id.startsWith("task-index:")){taskIndexSchema.parse(raw);return{id};}
-   const state=stateSchema.parse(raw);assertIntent(state.intent);return{id,state};
-  },record=>record.id,undefined,undefined,8192);
+  return listAgentRecords(this.root,namespace,parsePublicationRecord,record=>record.id,undefined,this.#parsed,8192);
  }
  async listCatalogProjectIds(){
   const ids=new Set<string>();
@@ -111,6 +115,37 @@ export class FileAssetPublicationStore implements AssetPublicationStore {
    const retained = await this.load(id);
    if (retained) result.push(retained);
   }return result;
+ }
+ /** Enumerate once per discovery. Reopen only in-scope publications using
+  * the regular read-only receipt verifier, never the catalog projection. */
+ async listRetainedByScope(scopes:readonly AssetPublicationV1["version"]["scope"][],signal:AbortSignal) {
+  signal.throwIfAborted();
+  if(!scopes.length)return [];
+  const groups=new Map<string,{publication:AssetPublicationV1;manifest:AssetPublicationIntentV1["manifest"]}[]>();
+  const keys=scopes.map(scope=>canonicalAgentJson(scope));
+  for(const key of keys)groups.set(key,[]);
+  const candidates=(await this.scanRecords()).flatMap(({id,state})=>{
+   if(!state?.receipt)return [];
+   const group=groups.get(canonicalAgentJson(state.intent.version.scope));
+   return group?[{id,group,version:state.intent.version}]:[];
+  });
+  // Bound concurrent file descriptors, drain every started read even if one
+  // fails, and retain the original deterministic ordering within each scope.
+  for(let start=0;start<candidates.length;start+=4){
+   signal.throwIfAborted();
+   const batch=candidates.slice(start,start+4);
+   const values=await Promise.allSettled(batch.map(({id})=>this.load(id)));
+   signal.throwIfAborted();
+   for(const [index,value] of values.entries()){
+    if(value.status==="rejected")throw value.reason;
+    const state=value.value;
+    if(!state?.receipt)continue;
+    const {group,version}=batch[index]!;
+    if(canonicalAgentJson(version)!==canonicalAgentJson(state.intent.version))throw Error("asset_publication_identity_conflict");
+    group.push({publication:state.receipt,manifest:state.intent.manifest});
+   }
+  }
+  return keys.map(key=>groups.get(key)!);
  }
  async listRetained(scope:AssetPublicationV1["version"]["scope"]){return(await this.listOriginals(scope)).flatMap(state=>state.receipt?[{publication:state.receipt,manifest:state.intent.manifest}]:[]);}
  async withPublication<T>(request:import("@onepix/application").AssetPublishRequestV1,operation:()=>Promise<T>):Promise<T>{return withAgentRecordLease(this.root,namespace,request.operation_id,operation);}

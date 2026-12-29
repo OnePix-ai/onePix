@@ -1,4 +1,5 @@
 import { projectCreationCurrentWork } from "../src/creation-view.js";
+import { CreationContextReads } from "../src/creation-context-reads.js";
 import { artifactRefSchema,requireVideoCreationDocument } from "@onepix/domain";
 import { createHash } from "node:crypto";
 import { canonicalCreationValue } from "@onepix/application";
@@ -875,6 +876,23 @@ it("binds workspace read locations from each original action without editing jou
   expect(s.turns.at(-1)!.observations).toMatchObject(paths.map(path=>({source_event:{workspace_read:{root_id:"root_project",path}},output})));
   const receipts=journal.events.flatMap(event=>event.payload.type==="action.observation"?[event.payload.output]:[]);
   expect(receipts).toEqual([output,output]);
+});
+it("[agent-perf] reuses only identical workspace pages with the same locator in the current model context",async()=>{
+  const ref = {id:"workspace.read",version:"1.0.0"};
+  const path = "写作/制作单.md", other = "写作/另一份.md";
+  const page = (offset:number, sha:string) => ({schema_version:1,text:"台词",offset,byte_length:6,total_bytes:12,sha256:sha.repeat(64)});
+  const pages = [page(0,"a"),page(0,"a"),page(6,"a"),page(0,"a"),page(0,"b")];
+  let at = 0;
+  const read:AgentCommandDefinition<unknown,unknown> = {...ref,approval:"never",description:"Read",idempotency:"safe",
+    sideEffect:"local-read",inputSchema:z.unknown(),outputSchema:z.unknown(),execute:async()=>pages[at++]};
+  const commands = pages.map((row,i):CreationDecisionV2=>({schema_version:2,type:"command",assistant_message:"Read",tool:ref,
+    input:{schema_version:1,operation:"read",root_id:"root_project",path:i===1?other:path,offset:row.offset,length:6}}));
+  const s = await setup([...commands,reply()],undefined,undefined,[read]);
+  const journal = await contextTestJournal(s);
+  expect(await s.run()).toMatchObject({reason:"reply"});
+  const receipts = journal.events.filter(event => event.payload.type === "action.observation");
+  expect(receipts).toHaveLength(5);
+  expect(s.turns.at(-1)!.observations.map(row=>row.source_event?.event_id)).toEqual(receipts.slice(1).map(event=>event.event_id));
 });
 it("keeps the current clarification while retiring superseded discovery and command narration across requests",async()=>{
   const describe={id:"creation.tools.describe",version:"1.0.0",description:"Describe a command",approval:"never",
@@ -1899,12 +1917,13 @@ it("excludes rejected dictionary keys from creation output diagnostics and the c
 it("suppresses stale creation output feedback when a trusted notice races the corrective retry append", async () => {
   let received = false, injected = false;
   const s = await outputRecovery([invalidCreationOutput(), invalidCreationOutput(), reply()], { afterResponse: async count => { if (count === 1) received = true; } });
-  const visit = s.journal.visit.bind(s.journal);
-  s.journal.visit = async (...args) => { await visit(...args); if (received && !injected) {
+  const snapshot = s.journal.snapshot.bind(s.journal);
+  s.journal.snapshot = async task => { const prefix = await snapshot(task); if (received && !injected) {
     injected = true; const head = (await s.journal.readHead(id))!, state = (await s.sessions.get(id))!;
     await s.journal.append({ schema_version: 2, task_session_id: id, event_id: "racing_notice", sequence: head.event_count, timestamp: clock.now().toISOString(), document_revision: state.document.revision, stage: state.session.current_stage, payload: { type: "control.notice", text: "Host model settings changed" } }, head.revision);
-  } };
+  } return prefix; };
   expect((await s.run()).status).toBe("blocked"); expect(s.requests).toHaveLength(2);
+  expect(injected).toBe(true);
   expect(s.turns[1]).not.toHaveProperty("output_feedback");
   expect(s.turns[1]!.messages.at(-1)!.text).toBe("Host model settings changed");
   const events = (await s.journal.page(id, { limit: 100 })).items;
@@ -1945,6 +1964,146 @@ class ContextTestJournal implements CreationJournalStore {
   async append(raw:CreationJournalEventV2,expected:number|null){const event=creationJournalEventSchema.parse(raw);if((this.head?.revision??null)!==expected)throw Error('CAS_conflict');this.head=reduceCreationJournal(this.head,event);this.events.push(event);return {appended:true,event:structuredClone(event),head:structuredClone(this.head)};}
 }
 async function contextTestJournal(s:Awaited<ReturnType<typeof setup>>){const events:CreationJournalEventV2[]=[];await s.journal.visit(id,event=>{events.push(event);});const journal=new ContextTestJournal(events);Object.assign(s.dependencies,{journal});return journal;}
+
+it("[agent-perf] checks every revision artifact but validates the document and grant at batch boundaries", async () => {
+  const document = { ...creationFixture(), revision: 1 };
+  const image = document.artifacts[0]!;
+  if (image.kind !== "image") throw Error("Expected an image fixture");
+  for (let n = document.artifacts.length; n < 32; n++) {
+    document.artifacts.push({ ...image, id: `image_${n}`,
+      content: artifactRefSchema.parse({ ...image.content, id: `art_${String(n).padStart(26, "0")}` }) });
+  }
+  const s = await setup([{ schema_version: 2, type: "revise_document", assistant_message: "Adopt", document }, reply()]);
+  await contextTestJournal(s);
+  const verify = vi.spyOn(s.dependencies.artifacts, "verify");
+  const grants = vi.spyOn(s.dependencies.authorization, "resolve");
+  const validateDocument = vi.fn(async () => {});
+  Object.assign(s.dependencies.resources, { validateDocument });
+  expect(await s.run()).toMatchObject({ reason: "reply" });
+  expect(verify.mock.calls.map(([, ref]) => ref)).toEqual(document.artifacts.map(a => a.content));
+  expect(validateDocument).toHaveBeenCalledTimes(2);
+  expect(grants.mock.calls.length).toBeLessThanOrEqual(7);
+  expect((await s.sessions.get(id))?.document.revision).toBe(1);
+});
+
+it.each(["initial", "refreshed"])("[agent-perf] stops a revision batch when its %s grant signal is revoked during verification", async which => {
+  const document = { ...creationFixture(), revision: 1 };
+  const s = await setup([{ schema_version: 2, type: "revise_document", assistant_message: "Adopt", document }, reply()]);
+  await contextTestJournal(s);
+  let grant = new AbortController();
+  const resolve = s.dependencies.authorization.resolve;
+  s.dependencies.authorization.resolve = async () => {
+    if (which === "refreshed") grant = new AbortController();
+    return { ...await resolve(), signal: grant.signal };
+  };
+  const verify = vi.fn(async (_task: string, ref: unknown) => { grant.abort(); return ref; });
+  s.dependencies.artifacts.verify = verify;
+  await s.run();
+  expect(verify).toHaveBeenCalledTimes(1);
+  expect((await s.sessions.get(id))?.document.revision).toBe(0);
+});
+
+it("[agent-perf] uses a single journal snapshot for history and measures each context candidate once", async () => {
+  const s = await setup([{ schema_version: 2, type: "command", assistant_message: "Inspect", tool, input: { query: "film" } }, reply()]);
+  const journal = await contextTestJournal(s);
+  const snapshot = vi.fn(async () => ({ head: structuredClone(journal.head), events: [...journal.events] }));
+  Object.assign(journal, { snapshot });
+  const projections = vi.spyOn(CreationContextReads.prototype, "observations");
+  const fits = vi.spyOn(s.dependencies.context, "fits");
+  const measure = vi.fn((_turn: CreationTurnV2) => ({ schema_version: 1, input_bytes: 200,
+    input_tokens_estimate: 100, input_budget_tokens: 1000, utilization: .1, fits: true, band: "normal", estimation: "utf8-conservative-v1" }));
+  Object.assign(s.dependencies.context, { measure });
+  try {
+    expect(await s.run()).toMatchObject({ reason: "reply" });
+    expect(projections).toHaveBeenCalledTimes(s.turns.length);
+  } finally {
+    projections.mockRestore();
+  }
+  expect(snapshot).toHaveBeenCalled();
+  expect(fits).not.toHaveBeenCalled();
+  expect(measure.mock.calls.length).toBeGreaterThanOrEqual(2);
+  expect(new Set(measure.mock.calls.map(([turn]) => turn)).size).toBe(measure.mock.calls.length);
+});
+
+it.each(["message", "cancel", "reserved"] as const)("[agent-perf] handles a model time reservation race with a concurrent %s", async race => {
+  const s = await setup([reply()]);
+  const runner = new runnerModule.CreationRunner({ ...s.dependencies, executionTimePolicy: {
+    schema_version:1, max_active_ms:60_000, max_dispatch_ms:10_000,
+  } });
+  const append = s.journal.append.bind(s.journal);
+  let conflict = false, secondEdit = false;
+  s.journal.append = async (event, revision) => {
+    if (!conflict && event.payload.type === "execution.time.reserve") {
+      conflict = true;
+      if (race === "message") await runner.message({task_session_id:id, event_id:"edit", text:"Use the new scene"});
+      if (race === "cancel") await append({ ...event, event_id:"cancel",
+        payload:{type:"continuation.cancel", continuation_id:"timed", reason:"cancelled"} }, revision);
+      if (race === "reserved") await append({ ...event, event_id:"other_reservation" }, revision);
+    } else if (!secondEdit && event.payload.type === "model.failure") {
+      secondEdit = true;
+      await runner.message({task_session_id:id, event_id:"edit_again", text:"Only the final scene"});
+    }
+    return append(event, revision);
+  };
+  const result = await runner.run({task_session_id:id, continuation_id:"timed", model_call_limit:2,
+    tool_call_limit:2, signal:new AbortController().signal});
+  expect(conflict).toBe(true);
+  const {items} = await s.journal.page(id,{limit:32});
+  const request = items.find(event => event.payload.type === "model.request")!;
+  const c = (await s.journal.readHead(id))!.continuation!;
+  if (race === "message") {
+    expect(result).toMatchObject({reason:"reply"});
+    expect(s.turns.map(turn => turn.current_user_request?.text)).toEqual(["Only the final scene"]);
+    expect(items.filter(event => event.payload.type === "model.failure").map(e => e.payload)).toEqual([
+      expect.objectContaining({request_event_id:request.event_id, message:"Context changed before model invocation"}),
+    ]);
+    expect(items.some(event => event.payload.type === "model.unknown")).toBe(false);
+    expect(c.model_calls).toBe(2);
+    expect(c.execution_time!.reservations).toHaveLength(1);
+    expect(c.execution_time!.reservations[0]!.call_event_id).not.toBe(request.event_id);
+    expect(c.active_request).toBeUndefined();
+  } else {
+    expect(s.turns).toHaveLength(0);
+    expect(items.some(event => event.payload.type === "model.failure")).toBe(false);
+    expect(result.reason).toBe(race === "cancel" ? "cancelled" : "model_reply_unknown");
+    expect(c.active_request?.event_id).toBe(race === "cancel" ? undefined : request.event_id);
+    expect(c.execution_time!.charged_ms).toBe(race === "cancel" ? 0 : 10_000);
+  }
+});
+
+it("[agent-perf] uses the freshly checked request head for time reservation without rereading bound session state", async () => {
+  const s = await setup([reply()]);
+  const journal = await contextTestJournal(s);
+  const get = vi.spyOn(s.sessions, "get"), head = vi.spyOn(journal, "readHead");
+  const append = journal.append.bind(journal);
+  const reads: number[][] = [];
+  journal.append = async (event, revision) => {
+    if (event.payload.type === "model.request") { get.mockClear(); head.mockClear(); }
+    if (event.payload.type === "execution.time.reserve" || event.payload.type === "model.decision")
+      reads.push([get.mock.calls.length, head.mock.calls.length]);
+    return append(event, revision);
+  };
+  const runner = new runnerModule.CreationRunner({ ...s.dependencies, executionTimePolicy: {
+    schema_version:1, max_active_ms:60_000, max_dispatch_ms:10_000,
+  } });
+  expect(await runner.run({task_session_id:id, continuation_id:"timed", model_call_limit:2,
+    tool_call_limit:2, signal:new AbortController().signal})).toMatchObject({ reason:"reply" });
+  expect(reads).toEqual([[1,1], [1,3]]);
+});
+
+it.each([true, false])("admits optional replies together with a recent-first fallback under pressure (fits=%s)", async fits => {
+  const commands = ["first","second","third"].map((assistant_message):CreationDecisionV2 => ({
+    schema_version:2, type:"command", assistant_message, tool, input:{query:assistant_message},
+  }));
+  const s = await setup([...commands, reply()], undefined, async input => ({evidence:JSON.stringify(input)}));
+  await contextTestJournal(s);
+  const check = vi.fn((turn:CreationTurnV2) => fits || turn.messages.length <= 3);
+  s.dependencies.context.fits = check;
+  expect(await s.run()).toMatchObject({reason:"reply"});
+  const selected = s.turns.at(-1)!.messages.filter(row => row.role === "assistant");
+  expect(selected.map(row => row.text)).toEqual(fits ? ["first","second","third"] : ["second","third"]);
+  expect(check.mock.calls.length).toBeLessThanOrEqual(fits ? 9 : 11);
+});
 
 it("retains planning feedback across work repair and restart without granting a fresh planning request",async()=>{
  const ready={...reply(),planning_intent:"ready" as const,assistant_message:"The draft is repaired",rolling_summary:"Keep the original request"};

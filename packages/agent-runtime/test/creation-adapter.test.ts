@@ -519,6 +519,65 @@ function scriptTurn(){
     review_state:{confirmations:[{id:"approved",stage:"script",document_revision:3,artifacts:[],confirmed_at:"2026-09-07T00:00:00Z"}]},
   });
 }
+it("[agent-perf] tracks workspace pages by current request, real relative locator and digest, only through contiguous visible UTF-8 bytes", async () => {
+  const base = scriptTurn(), port = new CountingPort([reply, reply, reply, reply]), model = adapter(port);
+  const workspace_read = {root_id:"root_project", path:"写作/第01集.md"};
+  const page = (sequence:number, offset:number, sha="b") => {
+    const read = scriptRead(sequence, "台词", offset);
+    return {...read, source_event:{...read.source_event, workspace_read}, output:{...read.output, total_bytes:18, sha256:sha.repeat(64)}};
+  };
+  const pages = [page(52,0), page(54,12)];
+  await model.decide({...base, observations:pages}, options());
+  await model.decide({...base, observations:[...pages, page(56,6)]}, options());
+  await model.decide({...base, observations:[...pages, page(56,6,"c")]}, options());
+  await model.decide({...base, observations:[page(49,0), page(52,6)], tools:[]}, options());
+  const progress = port.calls.map(call => payload(call.prompt).read_progress.workspace_pages);
+  expect(progress[0]).toEqual([{...workspace_read, operation_id:"read-54", sha256:"b".repeat(64),
+    offset:12, byte_length:6, total_bytes:18, next_offset:6, complete:false}]);
+  expect(progress[1]).toMatchObject([{operation_id:"read-56", next_offset:18, complete:true}]);
+  expect(progress[2]).toMatchObject([{operation_id:"read-56", sha256:"c".repeat(64), next_offset:0, complete:false}]);
+  expect(progress[3]).toBeUndefined();
+  expect(JSON.stringify(progress)).not.toContain("台词");
+});
+it("[agent-perf] honors zero-byte EOF receipts without carrying old content across workspace versions", async () => {
+  const port=new CountingPort([reply,reply,reply,reply]), model=adapter(port);
+  const workspace_read={root_id:"root_project",path:"写作/第01集.md"};
+  const page=(sequence:number,text:string,offset:number,digest:string)=>{
+    const row=scriptRead(sequence,text,offset);
+    return {...row,source_event:{...row.source_event,workspace_read},output:{...row.output,sha256:digest.repeat(64)}};
+  };
+  const old=page(52,"旧稿",0,"a");
+  const progress=async (...observations:ReturnType<typeof page>[])=>{
+    await model.decide({...scriptTurn(),observations},options());
+    return payload(port.calls.at(-1)!.prompt).read_progress.workspace_pages;
+  };
+  expect(await progress(old,page(54,"",0,"b"))).toMatchObject([
+    {operation_id:"read-54",sha256:"b".repeat(64),total_bytes:0,next_offset:0,complete:true},
+  ]);
+  expect(await progress(old,page(54,"",6,"c"))).toMatchObject([
+    {operation_id:"read-54",sha256:"c".repeat(64),total_bytes:6,next_offset:0,complete:false},
+  ]);
+  expect(await progress(old,page(54,"",6,"a"))).toMatchObject([
+    {operation_id:"read-54",total_bytes:6,next_offset:6,complete:true},
+  ]);
+  const malformed=page(54,"",2,"c");
+  malformed.output.total_bytes=6;
+  expect(await progress(malformed)).toBeUndefined();
+});
+it("[agent-perf] bounds workspace pages and excludes stale, unlocated, malformed or excerpted evidence", async () => {
+  const base = scriptTurn(), port = new CountingPort(), model = adapter(port);
+  const located = (sequence:number, text:string) => {
+    const row = scriptRead(sequence, text);
+    return {...row, source_event:{...row.source_event, workspace_read:{root_id:"root_project",path:`source/${sequence}.md`}}};
+  };
+  const malformed = located(70, "bad"); malformed.output.byte_length = 2;
+  const valid = Array.from({length:6}, (_, i) => located(52+i, "text"));
+  await model.decide({...base, observations:[located(49,"old"), located(51,"large".repeat(4000)), ...valid, malformed, scriptRead(72,"unknown")]},options());
+  const progress = payload(port.calls[0]!.prompt).read_progress.workspace_pages;
+  expect(progress).toHaveLength(4);
+  expect(progress.map((item:{operation_id:string}) => item.operation_id)).toEqual(["read-54","read-55","read-56","read-57"]);
+  expect(new TextEncoder().encode(JSON.stringify(progress)).byteLength).toBeLessThan(2048);
+});
 it("sends focused UTF-8 script excerpts with original receipts instead of replaying every episode",async()=>{
   const base=scriptTurn(), block="她冲出雨幕。🎥\r\n".repeat(1100);
   const active=scriptRead(60,`# 第01集\n${block}\n## shot_17\n她说：“这次我来。”\n${block}\n尾声`,91);

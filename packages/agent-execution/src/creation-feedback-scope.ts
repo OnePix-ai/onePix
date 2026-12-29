@@ -98,11 +98,19 @@ export async function feedbackFocusForState(
   if (phase?.preview && phase.review.document_revision === doc.revision) rendered.push(phase.preview);
   if (state.current_quality?.document_revision === doc.revision) rendered.push(state.current_quality.output);
   if (!store || !request.images?.length) return deriveFeedbackFocus(doc, request, rendered);
+  // Several frames may refer to one archived render. Share only that immutable
+  // revision comparison for this request; verify each frame's own output below.
+  const matches = new Map<number, Promise<boolean>>();
   const images = await Promise.all(request.images.map(async image => {
     const frame = image.frame;
     if (!frame?.artifact || frame.document_revision === undefined || frame.document_revision === doc.revision) return image;
-    const archived = await store.getDocument(state.session.task_session_id, frame.document_revision).catch(() => undefined);
-    if (archived?.work_kind !== "video" || !same({ ...archived, revision: doc.revision }, doc)) return image;
+    let match = matches.get(frame.document_revision);
+    if (!match) {
+      match = store.getDocument(state.session.task_session_id, frame.document_revision)
+        .then(archived => archived?.work_kind === "video" && same({ ...archived, revision: doc.revision }, doc), () => false);
+      matches.set(frame.document_revision, match);
+    }
+    if (!await match) return image;
     if (state.quality_reports?.some(report => report.document_revision === frame.document_revision && same(report.output, frame.artifact))) rendered.push(frame.artifact);
     return { ...image, frame: { ...frame, document_revision: doc.revision } };
   }));

@@ -43,6 +43,7 @@ async function fixture(phase:"working"|"awaiting_review"|"completed"="working",i
  vi.spyOn(FsTaskStore.prototype,"loadMetadata").mockResolvedValue({task_id:taskId,created_at:initialTime,status:"pending",input:{schema_version:1,kind:"creation-workspace",task_session_id:id,original_sha256:original.identity_digest}});
  const events:CreationJournalEventV2[]=[];let head:CreationJournalHeadV2|undefined;let now=Date.parse(initialTime);
  const append=(payload:unknown,time=now,eventId=`e${events.length}`)=>{const event=creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id:eventId,sequence:events.length,timestamp:new Date(time).toISOString(),stage:state!.session.current_stage,document_revision:state!.document.revision,payload});head=reduceCreationJournal(head,event);events.push(event);return event;};
+ vi.spyOn(FileCreationJournalStore.prototype,"snapshot").mockImplementation(async()=>structuredClone({head,events}));
  vi.spyOn(FileCreationJournalStore.prototype,"visit").mockImplementation(async(_id,visit)=>{for(const e of events)visit(structuredClone(e));});
  vi.spyOn(FileCreationJournalStore.prototype,"readHead").mockImplementation(async()=>structuredClone(head));
  let execution=original as typeof original|import("@onepix/agent-contracts").CreationIntentGrantV2;
@@ -78,10 +79,23 @@ async function fixture(phase:"working"|"awaiting_review"|"completed"="working",i
  const authority=(assetStorage?:ConstructorParameters<typeof WorkspaceAuthority>[0]["assetStorage"])=>new WorkspaceAuthority({root,tasksRoot:join(root,"tasks"),files:files as never,now:()=>now,...(assetStorage?{assetStorage}:{})});
  return{root,original,execution,owner,metadata,state:state!,events,append,commandAction,authority,files,trial,conversation_id,head:()=>head!,setNow:(value:number)=>{now=value;},now:()=>now};
 }
-it("authorizes ordinary output writes while protecting media and enforcing explicit child denials",async()=>{
+it("refuses a late workspace revocation even when the journal has not changed",async()=>{
+ const f=await fixture("working",false,false,true);
+ const command={schema_version:1 as const,root_id:f.owner.root_id,operation:"write" as const,path:"onepix-output/task_previous/notes.txt",text:"updated output",expected_sha256:null};
+ const action=f.commandAction("workspace.write",command);
+ vi.mocked(FileCreationJournalStore.prototype.snapshot).mockImplementationOnce(async()=>{
+  vi.mocked(FileWorkspaceOwnerStore.prototype.get).mockResolvedValue({...f.owner,revoked:true,revision:f.owner.revision+1});
+  return structuredClone({head:f.head(),events:f.events});
+ });
+ await expect(f.authority().authenticate({session_id:id,action_id:action.event_id,command},"commit",new AbortController().signal)).rejects.toThrow("workspace_not_authorized");
+});
+it("[agent-perf] authorizes ordinary output writes while protecting media and enforcing explicit child denials",async()=>{
  const f=await fixture("working",false,false,true),command={schema_version:1 as const,root_id:f.owner.root_id,operation:"write" as const,path:"onepix-output/task_previous/notes.txt",text:"updated output",expected_sha256:null};
  const action=f.commandAction("workspace.write",command),authority=f.authority(),signal=new AbortController().signal;
  const binding=await authority.authenticate({session_id:id,action_id:action.event_id,command},"execute",signal);
+ expect(FileCreationJournalStore.prototype.snapshot).toHaveBeenCalledTimes(1);
+ expect(FileCreationJournalStore.prototype.visit).not.toHaveBeenCalled();
+ expect(FileCreationJournalStore.prototype.readHead).toHaveBeenCalledTimes(1); // Final revocation fence.
  expect(workspaceGrantAllows(binding.grant,command,f.now())).toBe(true);
  expect(workspaceGrantAllows(binding.grant,{...command,path:"onepix-output/task_previous/media/notes.txt"},f.now())).toBe(false);
  expect(workspaceGrantAllows(binding.grant,{...command,path:"source.txt"},f.now())).toBe(false);
