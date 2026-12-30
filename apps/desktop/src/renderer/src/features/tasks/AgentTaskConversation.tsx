@@ -53,6 +53,8 @@ import { agentDiagnosticFailureLabel } from "./agent-failure-format.js";
 import { formatTaskConversationFailure } from "./task-failure-format.js";
 import { formatModelRateLimit } from "./model-rate-limit.js";
 import {
+  conversationRows,
+  type SeriesQueueMessage,
   isFailureReceiptEcho,
   projectTaskConversation,
   recoveryPause,
@@ -69,7 +71,6 @@ interface ConversationAction {
   readonly onSuccess?: (detail: TaskSessionDetailViewV1) => Promise<void>;
 }
 type RecoveryMessage = Omit<Parameters<OnePixApi["taskSession"]["send"]>[0], "expected_revision">;
-type SeriesQueueMessage = NonNullable<TaskSessionDetailViewV1["creation_series_queue"]>[number];
 
 const emptyComposition: TaskAgentCompositionV1 = {
   context_documents: [],
@@ -213,9 +214,10 @@ export function AgentTaskConversation({
     }
   }, [client, earlier.conversation, detail.recovery_messages]);
   const seriesQueue = detail.creation_series_queue ?? [];
-  const queueByEvent = new Map(seriesQueue.map(message => [message.user_event_id, message]));
-  const displayedUserEvents = new Set(turns.map(turn => turn.user.eventId));
-  const queuedTurns = seriesQueue.filter(message => !displayedUserEvents.has(message.user_event_id));
+  const rows = useMemo(() => conversationRows(turns, detail.creation_series_queue ?? [], {
+    start: earlier.more ? earlier.conversation[0]?.timestamp : undefined,
+    end: detail.conversation_next_cursor !== undefined ? earlier.conversation.at(-1)?.timestamp : undefined,
+  }), [turns, detail.creation_series_queue, earlier.more, earlier.conversation, detail.conversation_next_cursor]);
   const latestCreationStage = detail.conversation.findLast(event => event.payload.type === "creation.stage" && !isCollaborationProgress(event.payload))?.payload;
   const series = detail.creation_production?.series;
   const partialSeriesCompletion = series?.current && series.delivery_status === "partial" &&
@@ -694,10 +696,24 @@ export function AgentTaskConversation({
             {t(earlier.loading?"taskHistory.loading":"taskHistory.earlier")}</button>}
           {earlier.failed && <span role="alert">{t("taskHistory.failed")}</span>}
         </div>}
-        <Chat.Rows sessionId={detail.task_session_id} keys={[...turns.map(turn => turn.key), ...queuedTurns.map(message => message.operation_id)]}>
-        {turns.map((turn, index) => {
-          const latest = index === turns.length - 1;
-          const queuedMessage = turn.user.eventId === undefined ? undefined : queueByEvent.get(turn.user.eventId);
+        <Chat.Rows sessionId={detail.task_session_id} keys={rows.map(row => row.key)}>
+        {rows.map(row => {
+          if ("message" in row) {
+            const { message } = row;
+            return (
+              <div className="task-session-turn" key={row.key} data-row-key={row.key}>
+                <article className="agent-message agent-message--user">
+                  <Chat.User text={message.message}>
+                    {message.images?.length ? <SentMessageImages items={message.images} session={detail.task_session_id} project={api.project}/> : null}
+                  </Chat.User>
+                  <ConversationSentTime timestamp={message.timestamp}/>
+                  <SeriesQueueStatus status={message.status} disabled={queueCancelDisabled} onCancel={() => cancelQueuedMessage(message)} />
+                </article>
+              </div>
+            );
+          }
+          const { turn, queuedMessage } = row;
+          const latest = turn === turns.at(-1);
           const planningNotice=turn.items.findLast(item=>item.payload.type==="system.notice"&&item.payload.notice==="planning_failed");
           const showPlanningStatus=planningNotice!==undefined&&(turn.items.findLast(item=>item.payload.type==="assistant.reply")?.sequence??-1)<planningNotice.sequence;
           const otherNotices=turn.notices.filter(notice=>notice.notice!=="planning_failed" && !recoveryPause(notice));
@@ -798,6 +814,8 @@ export function AgentTaskConversation({
                     {otherNotices.map((notice, noticeIndex) => notice.rate_limit ? (
                       <RateLimitPause key={`${notice.notice}:${String(noticeIndex)}`} limit={notice.rate_limit}
                         compaction={notice.code==="context_compaction_failed"} allowRecoveryPrompt={allowRecoveryPrompt} />
+                    ) : notice.notice === "process_unavailable" && notice.code === "creation_cancelled_requires_new_intent" ? (
+                      <p key={`${notice.notice}:${String(noticeIndex)}`} role="status">{t("taskSession.notice.creationCancelled")}</p>
                     ) : (
                       <p key={`${notice.notice}:${String(noticeIndex)}`} role="alert">
                         {t(`taskSession.notice.${notice.notice}`)}
@@ -828,17 +846,6 @@ export function AgentTaskConversation({
             </div>
           );
         })}
-        {queuedTurns.map(message => (
-          <div className="task-session-turn" key={message.operation_id} data-row-key={message.operation_id}>
-            <article className="agent-message agent-message--user">
-              <Chat.User text={message.message}>
-                {message.images?.length ? <SentMessageImages items={message.images} session={detail.task_session_id} project={api.project}/> : null}
-              </Chat.User>
-              <ConversationSentTime timestamp={message.timestamp}/>
-              <SeriesQueueStatus status={message.status} disabled={queueCancelDisabled} onCancel={() => cancelQueuedMessage(message)} />
-            </article>
-          </div>
-        ))}
         </Chat.Rows>
         {detail.creation_readiness?.status==="resource_preparation_pending"?<p role="status">{t("taskSession.resourcePreparationPending")}</p>:null}
         {imageOutcome ? <p role="status" className="quiet-text">{imageOutcome.asset

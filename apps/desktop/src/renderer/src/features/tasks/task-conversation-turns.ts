@@ -75,6 +75,54 @@ export interface TaskConversationTurn {
   readonly user: TaskConversationUser;
 }
 
+export type SeriesQueueMessage = NonNullable<TaskSessionDetailViewV1["creation_series_queue"]>[number];
+type ConversationRow =
+  | {key: string; turn: TaskConversationTurn; queuedMessage: SeriesQueueMessage | undefined}
+  | {key: string; message: SeriesQueueMessage};
+
+/** Queue history covers the whole task. Only merge standalone receipts into
+ * their loaded time range. Keep the journal's turn order and live controls. */
+export function conversationRows(
+  turns: readonly TaskConversationTurn[],
+  queue: readonly SeriesQueueMessage[],
+  range: {start?: string | undefined; end?: string | undefined},
+): ConversationRow[] {
+  const byEvent = new Map(queue.map(message => [message.user_event_id, message]));
+  const native = turns.map(turn => {
+    const id = turn.user.eventId;
+    const queuedMessage = id === undefined ? undefined : byEvent.get(id);
+    if (id !== undefined) byEvent.delete(id);
+    return { key: turn.key, turn, queuedMessage };
+  });
+  if (!byEvent.size) return native;
+
+  const start = range.start ? Date.parse(range.start) : -Infinity;
+  const end = range.end ? Date.parse(range.end) : Infinity;
+  const history: Array<{time: number; key: string; message: SeriesQueueMessage}> = [];
+  const waiting: ConversationRow[] = [];
+  for (const message of byEvent.values()) {
+    const key = message.operation_id;
+    if (message.status === "queued") {
+      waiting.push({key, message});
+      continue;
+    }
+    const time = Date.parse(message.timestamp);
+    if (time >= start && time <= end) history.push({time, key, message});
+  }
+  history.sort((a,b) => a.time - b.time);
+  const rows: ConversationRow[] = [];
+  let next = 0;
+  for (const row of native) {
+    const timestamp = row.turn.user.timestamp ?? row.turn.items[0]?.timestamp;
+    if (timestamp && next < history.length) {
+      const time = Date.parse(timestamp);
+      while (next < history.length && history[next]!.time < time) rows.push(history[next++]!);
+    }
+    rows.push(row);
+  }
+  return rows.concat(history.slice(next), waiting);
+}
+
 interface MutableTurn {
   opening?: TaskConversationEventV1;
   continued: boolean;

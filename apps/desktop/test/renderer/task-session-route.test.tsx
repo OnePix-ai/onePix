@@ -1609,6 +1609,60 @@ describe("TaskSessionRoute", () => {
     expect(input.textContent).toBe("");
   });
 
+  it("keeps a failed queued message on its original page when continuing a long conversation", async () => {
+    const initial = detail();
+    const operationId = `task_session_operation_${"q".repeat(26)}`;
+    const message = "已切换模型供应商，继续任务。";
+    const current = { ...initial.conversation[0]!, event_id: `task_session_event_${"n".repeat(26)}`, sequence: 1616,
+      timestamp:"2026-12-30T01:46:00.000Z", payload: {type:"user.message" as const, message:"继续任务。"} };
+    const { api } = renderRoute(vi.fn(), { ...initial, conversation_previous_cursor: current.sequence, conversation:[current],
+      creation_series_queue:[{ operation_id:operationId, user_event_id:operationId, status:"failed", message, timestamp:"2026-12-28T15:07:59.037Z" }] });
+    const log = within(await screen.findByRole("log"));
+    expect(log.getByText("继续任务。")).toBeDefined();
+    expect(log.queryByText(message)).toBeNull();
+    expect(log.queryByText(/这条消息未能处理/u)).toBeNull();
+    vi.mocked(api.taskSession.get).mockResolvedValueOnce({...initial, conversation:[{
+      ...initial.conversation[0]!, sequence:794, timestamp:"2026-12-28T15:08:21.628Z",
+      creation:{event_id:operationId,document_revision:14,stage:"brief"},payload:{type:"user.message",message},
+    }]});
+    await userEvent.click(log.getByRole("button",{name:"加载更早的消息"}));
+    const original = await log.findByText(message);
+    expect(log.getAllByText(message)).toHaveLength(1);
+    expect(log.getAllByText(/这条消息未能处理/u)).toHaveLength(1);
+    expect(original.compareDocumentPosition(log.getByText("继续任务。")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("interleaves unmatched queue history without shifting the latest turn or losing cancellation", async () => {
+    const initial = detail();
+    const entry = (key:string,status:"failed"|"cancelled"|"queued",timestamp:string) => {
+      const operation_id = `task_session_operation_${key.repeat(26)}`;
+      return { operation_id, user_event_id:operation_id, status, message:"queue-"+key, timestamp };
+    };
+    renderRoute(vi.fn(), {...initial, conversation:[...initial.conversation, {
+      ...initial.conversation[0]!, event_id:`task_session_event_${"n".repeat(26)}`, sequence:3,
+      timestamp:"2026-09-02T00:05:00Z", payload:{type:"user.message",message:"新的创作要求"},
+    }],creation_series_queue:[
+      entry("q","queued","2026-09-02T00:06:00Z"),
+      entry("f","failed","2026-09-02T00:04:00Z"),
+      entry("c","cancelled","2026-09-02T08:03:00+08:00"),
+    ]});
+    const timeline=await screen.findByRole("log");
+    expect(Array.from(timeline.querySelectorAll(".agent-message--user .agent-message-bubble"),row=>row.textContent))
+      .toEqual(["做一条兔子视频","queue-c","queue-f","新的创作要求","queue-q"]);
+    expect(within(timeline).getAllByRole("button",{name:"取消这条消息"})).toHaveLength(1);
+  });
+
+  it("explains cancelled creation without blaming context or model processing", async () => {
+    const initial = detail();
+    renderRoute(vi.fn(), {...initial,conversation:[...initial.conversation,{
+      ...initial.conversation[1]!, event_id:`task_session_event_${"v".repeat(26)}`, sequence:3,
+      payload:{type:"system.notice",notice:"process_unavailable",code:"creation_cancelled_requires_new_intent"},
+    }]});
+    const log=within(await screen.findByRole("log"));
+    expect(log.queryByText(/上下文或模型处理失败/u)).toBeNull();
+    expect(log.getByText("本次创作已取消。如需继续，请发送新的创作要求。")).toBeDefined();
+  });
+
   it("cancels the exact queue entry before its user message enters the conversation", async () => {
     const initial = detail();
     initial.phase = "running";
