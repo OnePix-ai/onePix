@@ -1,3 +1,4 @@
+import { isCreationConversationEvent } from "../../../../packages/node-engine/src/internal/utility/task-session/creation-conversation.js";
 import { loadCurrentScriptToVideoSkill } from "../../../../tests/support/current-planning-skill.js";
 import {tmpdir} from "node:os";
 import {NativeSourceClient} from "../../../../packages/node-engine/src/internal/native-fs-guard/source-client.js";
@@ -35,7 +36,7 @@ const packet = resolve(tmpdir(),"windows-native-source-adoption");
 const clock = { now: () => new Date("2026-10-01T00:00:00.000Z") };
 const forbidden = (): never => { throw Error("Unrelated provider or native mutation"); };
 
-it.each(["complete", "interrupted", "missing", "large video", "short drama"])("adopts an actual committed workspace import into a work artifact and composition origin (%s)", async mode => {
+it.each(["complete", "interrupted", "missing", "large video", "short drama","batch","resume batch"])("adopts an actual committed workspace import into a work artifact and composition origin (%s)", async mode => {
  const evidence = await installCleanupNativeEvidence("local-source-first", { evidence_root: packet });
  await runCleanupOwnerOperation(evidence, async signal => {
   const root=await realpath(evidence.path), tasksRoot=join(root,"tasks"), globalRoot=join(root,"global");await mkdir(globalRoot);
@@ -45,6 +46,9 @@ it.each(["complete", "interrupted", "missing", "large video", "short drama"])("a
   if (large) bytes.write("ftypisom", 4);
   await writeFile(join(globalRoot,filename),bytes);
   const sourceDigest=createHash("sha256").update(bytes).digest("hex");
+  const batch = mode === "batch" || mode === "resume batch";
+  const batchFiles=[{root_id:"root_global",path:filename,id:"character"},{root_id:"root_global",path:"第二张.png",id:"scene"}];
+  if(batch){png.data.fill(32);await writeFile(join(globalRoot,"第二张.png"),PNG.sync.write(png));}
   const metadata=new FileTaskSessionStore(root),tasks=new FsTaskStore(tasksRoot),workspaces=new FsTaskWorkspaceStore(tasksRoot),resources=new TaskResourceStore(tasksRoot),artifacts=new FsArtifactStore(tasksRoot,clock),projects=new FsProjectRepository(join(root,"projects"));
   const nativeSource=new NativeSourceClient(testRecordLeaseResolver);const globalRootIdentity=await registerNativeGlobalWorkspace(root,globalRoot,expected=>nativeSource.root(globalRoot,expected));
   const files=new ProjectFileService({nativeSource,globalRootIdentity,globalWorkspaceRoot:globalRoot,projects,resources,previewProtocol:new ProjectPreviewProtocol({nativeSource,globalRootIdentity,globalWorkspaceRoot:globalRoot,projects}),agentDocuments:{ingest:forbidden,deleteIfOwned:async()=>false},shell:{openPath:async()=>""}});
@@ -58,13 +62,20 @@ it.each(["complete", "interrupted", "missing", "large video", "short drama"])("a
   let turnIndex=0;let importId="";let replay:(()=>Promise<unknown>)|undefined;let reconcile:(()=>Promise<unknown>)|undefined;let foreignReconcile:(()=>Promise<unknown>)|undefined;
   const model=creationModelFixture({capabilities:{structured_json:true,native_tool_calls:false,vision:false},fitsContext:()=>true,async decide(turn){
    for(const observation of turn.observations){const value=observation.output as Record<string,unknown>;if(value?.status==="committed"&&typeof value.operation_id==="string")importId=value.operation_id;}
+   if(batch){
+    if(turnIndex++===0)return {schema_version:2,type:"command",tool:{id:"workspace.stat",version:"1.0.0"},
+     input:{schema_version:1,root_id:"root_global",operation:"stat",path:filename},
+     assistant_message:"准备两张参考图",source_batch:{schema_version:1,files:batchFiles}};
+    return {schema_version:2,type:"reply",assistant_message:"已完成",rolling_summary:"Prepared"};
+   }
    const input=turnIndex===0?{schema_version:1,root_id:"root_global",operation:"import",path:filename,expected_sha256:sourceDigest}:{schema_version:1,import_operation_id:importId};
    const tool={id:turnIndex===0?"workspace.import":"creation.source.adopt",version:"1.0.0"};
    if(turnIndex++<2)return {schema_version:2,type:"command",tool,input,assistant_message:"Use the observed local source"};
    return {schema_version:2,type:"reply",assistant_message:"The source was adopted",rolling_summary:"Local source"};
   }});
   const skill=await loadCurrentScriptToVideoSkill();
-  const runner=new DesktopCreationRunnerFactory({entry,runtime:model.runtime,catalogChanges:async(scope,after)=>({schema_version:1,scope,system_inventory_digest:"a".repeat(64),after_revision:after,through_revision:after,catalog_revision:after,items:[]}),skills:{resolve:()=>skill},verifyArtifact:async()=>{},commands:async(_state,binding)=>{
+  const runner=new DesktopCreationRunnerFactory({entry,runtime:model.runtime,catalogChanges:async(scope,after)=>({schema_version:1,scope,system_inventory_digest:"a".repeat(64),after_revision:after,through_revision:after,catalog_revision:after,items:[]}),skills:{resolve:()=>skill},verifyArtifact:async(session,ref)=>
+   (await resolveCreationWorkspaceArtifact({root,tasksRoot,sessions:entry.sessions.store,artifacts},session,ref))?.artifact,commands:async(_state,binding)=>{
    await authority.describe(id);
    return [...createHostWorkspaceCommandDefinitions({execute:async(input,context)=>{const owned=await binding.resolve(context,"execute");await owned.revalidate();return host.execute({session_id:id,action_id:owned.action.event_id,command:input},signal);},lookup:async(input,context)=>{const owned=await binding.resolve(context,"lookup");return host.lookup({session_id:id,action_id:owned.action.event_id,command:input},signal);}}),...createCreatorSourceCommands({entry,taskSessionId:id,binding,resources,artifacts,sourceAdmission:(request,signal)=>authority.sourceAdmission(request,signal)}).map(command=>({...command,execute:async(input:unknown,context:import("@onepix/agent-execution").AgentCommandExecutionContext)=>{try{replay=()=>command.lookup!(input,context);reconcile=()=>command.reconcile!(input,context);foreignReconcile=()=>command.reconcile!(input,{...context,request:{...context.request,idempotency_key:"e".repeat(64)}});return await command.execute(input,context);}catch(error){await evidence.record({event:"adoption_error",error:String(error),stack:error instanceof Error?error.stack:undefined});throw error;}}}))];
   }});
@@ -76,10 +87,44 @@ it.each(["complete", "interrupted", "missing", "large video", "short drama"])("a
     return put({...input,admit:async()=>{await input.admit?.();if(await artifacts.readSnapshot(input.task_id,input.path))throw Error("publication_response_lost");}});
    });
   }
-  await entry.controller.send({task_session_id:id,event_id:"choose_local_source",text:`Use ${filename} in this work`});
-  await entry.controller.continue({task_session_id:id,continuation_id:"source_run",model_call_limit:5,tool_call_limit:5,signal});
+  await entry.controller.send({task_session_id:id,event_id:"choose_local_source",text:batch?"Use candidate.png and 第二张.png as work references":`Use ${filename} in this work`});
+  if(mode==="resume batch"){
+   const append=entry.journal.append.bind(entry.journal);
+   let actions=0;
+   const crash=vi.spyOn(entry.journal,"append").mockImplementation(async (event,rev)=>{
+    const result=await append(event,rev);
+    if(event.payload.type==="action.intent" && ++actions===3)throw Error("test_after_adopt_intent");
+    return result;
+   });
+   await entry.controller.continue({task_session_id:id,continuation_id:"source_run",model_call_limit:2,tool_call_limit:7,signal});
+   crash.mockRestore();
+   const before=(await entry.sessions.get(id))!;
+   const cursor=(await entry.journal.readHead(id))!.continuation!;
+   expect(cursor.active_decision?.source_batch?.index).toBe(2);
+   expect(cursor.active_action).toBeDefined();
+   const resume={schema_version:1 as const,task_session_id:id,expected_revision:before.revision,document_revision:before.document.revision,operation_id:`task_session_operation_${"b".repeat(26)}`};
+   await service.creationContinue(resume);
+   await service.creationContinue(resume);
+  } else {
+   await entry.controller.continue({task_session_id:id,continuation_id:"source_run",model_call_limit:batch?2:5,tool_call_limit:batch?7:5,signal});
+  }
   const events:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];await entry.journal.visit(id,event=>events.push(event));
   const observations=events.filter(event=>event.payload.type==="action.observation").map(event=>(event.payload as Extract<typeof event.payload,{type:"action.observation"}>));
+  if(batch){
+   expect(observations.map(o=>o.status==="succeeded"?o.status:o.output)).toEqual(Array(7).fill("succeeded"));
+   expect(events.filter(e=>e.payload.type==="model.request")).toHaveLength(2);
+   expect(events.filter(e=>e.payload.type==="model.decision"&&isCreationConversationEvent(e))).toHaveLength(2);
+   expect(events.filter(e=>e.payload.type==="action.intent"&&isCreationConversationEvent(e))).toHaveLength(7);
+   expect(events.filter(e=>e.payload.type==="application.receipt")).toHaveLength(1);
+   expect(turnIndex).toBe(2);
+   const saved=(await entry.sessions.get(id))!;
+   expect(saved.document.artifacts.map(a=>a.id)).toEqual(["character","scene"]);
+   const docs=saved.document.artifacts;
+   expect(docs[0]!.digest).toBe(sourceDigest);
+   expect(docs[1]!.digest).not.toBe(sourceDigest);
+   for(const a of docs)expect(await resolveCreationWorkspaceArtifact({root,tasksRoot,sessions:entry.sessions.store,artifacts},id,a.content,signal)).toMatchObject({artifact:a.content});
+   return;
+  }
   expect(observations[0]).toMatchObject({status:"succeeded",output:{status:"committed",resource:{digest:sourceDigest}}});
   if(mode==="missing"||mode==="interrupted"){
    expect(observations[1]).toMatchObject({status:"unknown",output:{reason:"source_adoption_incomplete"}});

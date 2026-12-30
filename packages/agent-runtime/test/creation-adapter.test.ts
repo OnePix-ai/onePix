@@ -45,6 +45,130 @@ function adapter(port = new CountingPort()) {
 }
 const options = () => ({ signal: new AbortController().signal });
 
+describe("[agent-perf] prepare_sources", () => {
+  const files = ["木木.png", "theme.wav", "clip.mp4"].map((file, index) => ({
+    root_id: "root_project", path: `素材/${file}`, id: `reference_${index}`,
+  }));
+  const proposal = { schema_version: 2, type: "revise_document", assistant_message: "Prepare references",
+    document: { prepare_sources: files } };
+  const command = { schema_version: 2, type: "command", assistant_message: proposal.assistant_message,
+    tool: { id: "workspace.stat", version: "1.0.0" },
+    input: { schema_version: 1, operation: "stat", root_id: files[0]!.root_id, path: files[0]!.path },
+    source_batch: { schema_version: 1, files } };
+  function authorizedTurn() {
+    const current = turn();
+    current.tools = ["workspace.stat", "workspace.import", "creation.source.adopt"].map(id => ({
+      ...current.tools[0]!, tool: { id, version: "1.0.0" },
+    }));
+    return { ...current, source_batch_allowed: true as const, remaining_tool_calls: 10 };
+  }
+
+  it("compiles one authorized mixed-media proposal to its first stat with ordered host-only batch metadata", async () => {
+    const current = authorizedTurn();
+    const port = new CountingPort([proposal, command, { ...proposal, document: { brief: { title: "Edited" } } }]);
+    const model = adapter(port);
+    await expect(model.decide(current, options())).resolves.toEqual(command);
+    expect(port.calls).toHaveLength(1);
+    expect(port.calls[0]!.prompt).toContain("document.prepare_sources");
+    expect(port.calls[0]!.prompt).not.toContain("source_batch");
+    await expect(model.decide(current, options())).rejects.toBeInstanceOf(CreationDecisionOutputFailure);
+    await expect(model.decide(current, options())).resolves.toMatchObject({
+      type: "revise_document", document: { revision: 1, brief: { title: "Edited" } },
+    });
+    expect(current.document.artifacts).toEqual([]);
+  });
+
+  it("returns repairable file-level feedback for an unsupported suffix in a mixed batch", async () => {
+    const current = authorizedTurn();
+    const port = new CountingPort(["poster.GIF", "movie.mkv"].map(path => ({
+      ...proposal, document: { prepare_sources: [files[0], { ...files[1], path }, files[2]] },
+    })));
+    const model = adapter(port);
+    for (let index = 0; index < 2; index++) {
+      await expect(model.decide(current, options())).rejects.toMatchObject({ diagnostic: {
+        decision_type: "revise_document", issues: [expect.objectContaining({ path: ["document", "prepare_sources", 1, "path"] })],
+      } });
+    }
+    expect(current.document.artifacts).toEqual([]);
+  });
+
+  it("advertises the supported formats and preserves exact uppercase file paths", async () => {
+    const current = authorizedTurn();
+    const prepared = ["角色.JPEG", "music.FLAC", "clip.MP4"].map((path, index) => ({ ...files[index]!, path }));
+    const port = new CountingPort([{ ...proposal, document: { prepare_sources: prepared } }]);
+    await expect(adapter(port).decide(current, options())).resolves.toMatchObject({
+      type: "command", input: { path: "角色.JPEG" }, source_batch: { files: prepared },
+    });
+    const guidance = port.calls[0]!.prompt.split("\n").find(line => line.includes("document.prepare_sources"));
+    for (const ext of ["jpeg", "jpg", "png", "webp", "mp4", "webm", "wav", "mp3", "m4a", "ogg", "flac"]) {
+      expect(guidance).toContain(ext);
+    }
+  });
+
+  it("accepts eight files on the native proposal route and exposes no raw batch command field", async () => {
+    const current = authorizedTurn();
+    const eight = Array.from({ length: 8 }, (_, index) => ({ ...files[0]!, path: `${index}.png`, id: `ref_${index}` }));
+    const native = (output: unknown) => ({ name: "onepix_propose", tool_call_id: "batch_1", arguments: { proposal: output } });
+    const port = new CountingPort([native({ ...proposal, document: { prepare_sources: eight } }), native(command)]);
+    const model = new runtime.OpenAiAgentsCreationAdapter({ model_id: "fixture-model", nativeProposal: true,
+      model_provider: runtime.createOnePixAgentsModelProvider({
+        max_output_tokens: 2048, model_id: "fixture-model", profile_id: "provider_profile_01j00000000000000000000000",
+        provider_id: "fixture-provider", text_generation: port,
+      }),
+    });
+    await expect(model.decide({ ...current, remaining_tool_calls: 25 }, options())).resolves.toMatchObject({
+      type: "command", input: { path: "0.png" }, source_batch: { files: eight },
+    });
+    expect(JSON.stringify(port.calls[0]!.function_proposal)).toContain("prepare_sources");
+    expect(JSON.stringify(port.calls[0]!.function_proposal)).not.toContain("source_batch");
+    await expect(model.decide(current, options())).rejects.toBeInstanceOf(CreationDecisionOutputFailure);
+  });
+
+  it("requires the host main-turn grant, three visible matching tools, a working phase and sufficient budget", async () => {
+    const current = authorizedTurn();
+    const { source_batch_allowed: _grant, ...otherTurn } = current;
+    const unavailable = [
+      otherTurn,
+      { ...otherTurn, phase: "awaiting_review" as const },
+      { ...current, remaining_tool_calls: 3 },
+      { ...otherTurn, execution_selection: "agent" as const, execution_policy: {
+        schema_version: 1 as const, mode: "direct" as const, submitted_input_revision: 0,
+      } },
+      ...current.tools.map(item => ({ ...current, tools: current.tools.filter(other => other !== item) })),
+      { ...current, tools: current.tools.map(item => ({ ...item, tool: { ...item.tool, version: "2.0.0" } })) },
+    ];
+    for (const state of unavailable) {
+      const port = new CountingPort([proposal]);
+      await expect(adapter(port).decide(state, options())).rejects.toBeInstanceOf(CreationDecisionOutputFailure);
+      expect(port.calls[0]!.prompt).not.toContain("prepare_sources");
+    }
+    await expect(adapter(new CountingPort([proposal])).decide({ ...current, remaining_tool_calls: 9 }, options()))
+      .rejects.toBeInstanceOf(CreationDecisionOutputFailure);
+  });
+
+  it("rejects mixed edits, policy or trial fields, unsafe locators, non-unique files and reused artifact ids", async () => {
+    const current = authorizedTurn();
+    const first = files[0]!;
+    const invalid = [
+      { ...proposal, document: { ...proposal.document, brief: { title: "Mixed" } } },
+      { ...proposal, document: { ...proposal.document, revision: 1 } },
+      { ...proposal, execution_mode: "direct" }, { ...proposal, skill_trial: {} },
+      ...[[], [{ ...first, path: "../hidden.png" }], [{ ...first, id: "unsafe/id" }],
+        [first, { ...first, id: "duplicate_path" }], [first, { ...files[1]!, id: first.id }],
+        Array.from({ length: 9 }, (_, index) => ({ ...first, path: `${index}.png`, id: `ref_${index}` })),
+      ].map(prepare_sources => ({ ...proposal, document: { prepare_sources } })),
+    ];
+    const model = adapter(new CountingPort([...invalid, proposal]));
+    for (const _ of invalid) {
+      await expect(model.decide({ ...current, remaining_tool_calls: null }, options())).rejects.toBeInstanceOf(CreationDecisionOutputFailure);
+    }
+    current.document.artifacts = [{ id: files[2]!.id, revision: 1, kind: "text", digest: "a".repeat(64), dependencies: [], content: "saved" }];
+    await expect(model.decide(current, options())).rejects.toMatchObject({ diagnostic: {
+      decision_type: "revise_document", issues: [expect.objectContaining({ path: ["document", "prepare_sources", 2, "id"] })],
+    } });
+  });
+});
+
 it("uses scoped read-only reviewers, compares existing takes and rechecks a local correction", async () => {
   const port = new CountingPort([reply,reply]), model = adapter(port);
   const source = turn();

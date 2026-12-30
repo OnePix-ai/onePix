@@ -1,7 +1,7 @@
 import { taskHistoryQuotesSchema } from "@onepix/domain";
 import { creationContextCheckpointSchema } from "./creation-context.js";
 import {creationFileContextsSchema} from "./creation-file-context.js";
-import { workspaceReadLocatorSchema } from "./workspace.js";
+import { workspaceCommandSchema, workspaceReadLocatorSchema } from "./workspace.js";
 import { creationOutputFeedbackSchema } from "./creation-output-feedback.js";
 import { agentPublicDiagnosticV1Schema, agentPublicErrorCodeSchema } from "./planning-failure.js";
 import { providerSnapshotIdSchema } from "@onepix/model-ports/provider-snapshot-id";
@@ -201,6 +201,7 @@ export const creationTurnSchema = z.object({
   phase: z.enum(["working", "awaiting_review", "completed"]),
   execution_policy: executionPolicySchema,
   execution_selection: z.literal("agent").optional(),
+  source_batch_allowed: z.literal(true).optional(),
   document: creationDocumentSchema,
   current_work_ref: productionRevisionRefSchema.extend({id:creationDocumentSchema.options[0].shape.id}).optional(),
   initial_work_kinds:z.array(z.enum(["video","asset_preparation","series"])).min(1).max(3).optional(),
@@ -276,6 +277,10 @@ export const creationTurnSchema = z.object({
   remaining_model_calls: revision.nullable(),
   remaining_tool_calls: revision.nullable(),
 }).strict().superRefine((turn, context) => {
+  if (turn.source_batch_allowed && (turn.phase !== "working" || turn.execution_selection ||
+      turn.recovery_chat || turn.review_state?.pending_review)) {
+    context.addIssue({code:"custom",path:["source_batch_allowed"],message:"Source preparation requires an active work turn"});
+  }
   if (turn.execution_selection && (turn.execution_policy.mode !== "direct" ||
       turn.document.revision < turn.execution_policy.submitted_input_revision ||
       turn.phase !== "working" || turn.recovery_chat || turn.review_state?.pending_review)) {
@@ -311,6 +316,30 @@ const decisionFields = {
   assistant_message: text(16_384),
 };
 
+export const MAX_SOURCE_BATCH_FILES = 8;
+export const SOURCE_BATCH_FORMATS = Object.freeze({
+  jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp", mp4: "video/mp4", webm: "video/webm",
+  wav: "audio/wav", mp3: "audio/mpeg", m4a: "audio/mp4", ogg: "audio/ogg", flac: "audio/flac",
+});
+export const sourceBatchSchema = z.object({
+  schema_version: z.literal(1),
+  files: z.array(workspaceReadLocatorSchema.extend({ id: identifier })).min(1).max(MAX_SOURCE_BATCH_FILES),
+}).strict().superRefine(({files}, context) => {
+  const locators = new Set<string>(), ids = new Set<string>();
+  for (const [index, file] of files.entries()) {
+    const suffix = /\.([a-z0-9]+)$/iu.exec(file.path)?.[1]?.toLowerCase();
+    if (!suffix || !Object.hasOwn(SOURCE_BATCH_FORMATS, suffix))
+      context.addIssue({code:"custom",path:["files", index, "path"],message:"Unsupported source media type"});
+    const locator = JSON.stringify([file.root_id, file.path]);
+    if (locators.has(locator) || ids.has(file.id)) {
+      context.addIssue({code:"custom",path:["files",index],message:"Duplicate source locator or artifact ID"});
+    }
+    locators.add(locator);
+    ids.add(file.id);
+  }
+});
+export type CreationSourceBatchV1 = z.infer<typeof sourceBatchSchema>;
+
 export const creationDecisionSchema = z.discriminatedUnion("type", [
   z.object({
     ...decisionFields,
@@ -323,8 +352,18 @@ export const creationDecisionSchema = z.discriminatedUnion("type", [
     type: z.literal("command"),
     tool: toolReferenceSchema,
     input: toolJson,
+    source_batch: sourceBatchSchema.optional(),
     skill_trial: z.object({schema_version:z.literal(1),trial_id:z.string().regex(/^trial_[a-zA-Z0-9_-]+$/u).max(128),example_id:identifier,check_id:identifier,input_digest:z.string().regex(/^[a-f0-9]{64}$/u)}).strict().optional(),
-  }).strict(),
+  }).strict().superRefine((decision, context) => {
+    if (!decision.source_batch) return;
+    const first = decision.source_batch.files[0];
+    const input = workspaceCommandSchema.safeParse(decision.input);
+    if (decision.skill_trial || decision.tool.id !== "workspace.stat" || decision.tool.version !== "1.0.0" ||
+        !first || !input.success || input.data.operation !== "stat" ||
+        input.data.root_id !== first.root_id || input.data.path !== first.path) {
+      context.addIssue({code:"custom",path:["source_batch"],message:"A source batch must start with the exact first workspace stat"});
+    }
+  }),
   z.object({
     ...decisionFields,
     type: z.literal("revise_document"),

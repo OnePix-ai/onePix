@@ -1,3 +1,4 @@
+import { nextSourceStep } from "./creation-source-batch.js";
 import { recentCreationEvidence, optionalCreationReplies, requiredCreationMessages } from "./creation-context-history.js";
 import { assertFocusedFeedbackRevision, feedbackFocusForState, projectProductionContinuation } from "./creation-feedback-scope.js";
 import {creationOperationOutcome} from "./creation-operation-outcome.js";
@@ -192,6 +193,30 @@ function compactRecoveryChatText(value:string) {
   // A UTF-16 unit contributes at most 3 bytes, which keeps this optional evidence below its UTF-8 bound.
   const prefix=value.slice(0,512);
   return prefix.replace(/[\uD800-\uDBFF]$/u,"")+"…";
+}
+
+function deriveSourceStep(events: readonly Event[], requestId: string, index: number, document: CreationStateV2["document"]) {
+  let first: Extract<CreationDecisionV2, {type:"command"}> | undefined;
+  let decisionId: string | undefined;
+  let intent: {id:string; operation:string} | undefined;
+  const outputs: unknown[] = [];
+  for (const event of events) {
+    const p = event.payload;
+    if (p.type === "model.decision" && p.request_event_id === requestId) {
+      if ((p.source_step?.index ?? 0) !== outputs.length || decisionId || intent) throw Error("source_batch_invalid_step");
+      if (!p.source_step && p.decision.type === "command") first = p.decision;
+      decisionId = event.event_id;
+    } else if (p.type === "action.intent" && p.decision_event_id === decisionId) {
+      intent = {id:event.event_id, operation:p.operation_id};
+    } else if (p.type === "action.observation" && intent && p.action_event_id === intent.id &&
+        p.operation_id === intent.operation && p.status === "succeeded") {
+      outputs.push(p.output);
+      intent = undefined;
+      decisionId = undefined;
+    }
+  }
+  if (!first?.source_batch || outputs.length !== index) throw Error("source_batch_missing_receipt");
+  return nextSourceStep(first.source_batch, outputs, document, first.assistant_message);
 }
 
 /** A pending decision needs its original request, action and receipts, not a
@@ -953,6 +978,15 @@ export class CreationRunner {
         const retainedHistory = lane.active_decision && snapshot
           ? decisionHistory(snapshot, lane.active_decision.event_id)
           : await history(this.#d.journal, id, conversationId, snapshot);
+        const batch = lane.active_decision?.source_batch;
+        const batchEvents: Event[] = [];
+        if (batch) {
+          // Retain only this request's short tail, even if the context window
+          // has already evicted its earliest action receipts.
+          await scan(this.#d.journal, id, e => {
+            if (batchEvents.length || e.event_id === batch.request_event_id) batchEvents.push(e);
+          }, snapshot);
+        }
         snapshot = undefined; // Do not pin old documents across the model or tool call.
         const { events, latestUser, trustedSequence } = retainedHistory;
         // A fresh explicit instruction can require review even after a draft.
@@ -989,6 +1023,36 @@ export class CreationRunner {
               await this.requireReview(state, requestId, selected, head!.revision, input.signal);
               continue;
             }
+          }
+          if (batch && batch.index < batch.count * 3 && batch.succeeded) {
+            let step: CreationDecisionV2 | undefined;
+            let reason = "source_batch_context_changed";
+            if (!conversationId && state.session.phase === "working" && !state.session.pending_review &&
+                state.document.revision === event.document_revision && state.session.current_stage === event.stage &&
+                batchEvents[0]?.payload.type === "model.request" && trustedSequence <= batchEvents[0].sequence) {
+              try {
+                step = deriveSourceStep(batchEvents, batch.request_event_id, batch.index + 1, state.document);
+              } catch (error) {
+                reason = error instanceof Error && /^source_batch_[a-z_]+$/u.test(error.message) ? error.message : "source_batch_invalid_receipt";
+              }
+            }
+            try {
+              await this.append(id, step ? { type:"model.decision", ...run, request_event_id:batch.request_event_id,
+                source_step:{previous_decision_event_id:event.event_id,index:batch.index+1}, decision:step }
+                : {type:"assistant.response", ...run, decision_event_id:event.event_id,
+                  text:"Source preparation stopped: " + reason, verified_previews:[]}, event, undefined, undefined, head!);
+            } catch (error) {
+              if (!(error instanceof CreationJournalError && error.code === "journal_conflict")) throw error;
+            }
+            continue;
+          }
+          if (batch && batch.index > 0 && !lane.active_action && lane.active_decision.action_status === "pending" &&
+              state.document.revision === event.document_revision) {
+            // A queued local step (including after restart) is bound to the
+            // model's exact file list and the receipts of its predecessors.
+            const expected = deriveSourceStep(batchEvents, batch.request_event_id, batch.index, state.document);
+            if (canonicalCreationValue(expected) !== canonicalCreationValue(event.payload.decision))
+              throw Error("source_batch_step_mismatch");
           }
           if (lane.active_decision.action_status === "completed" || event.payload.decision.type === "reply") {
             await this.response(id, c.continuation_id, event, events, conversationId);
@@ -1029,8 +1093,16 @@ export class CreationRunner {
           }
           let outcome: AgentCommandReconciliation;
           const paid=event.payload.decision.type==="command"&&this.#d.registry.snapshot().some(tool=>event.payload.type==="model.decision"&&event.payload.decision.type==="command"&&tool.id===event.payload.decision.tool.id&&tool.version===event.payload.decision.tool.version&&tool.side_effect==="external-cost");
-          const timing=!previous&&!paid?await this.reserveTime(execution,action,"tool"):undefined;
-          try { outcome = await this.act(timing?{...execution,signal:timing.signal}:execution, event, action, !!previous); }
+          // These local actions always reserve time before dispatch under a timed policy.
+          // A crash in the intent/reservation gap is provably pre-dispatch. Bind
+          // the first reservation to that exact head and reuse the operation ID.
+          const undispatched = !!previous && !!batch && !!c.execution_time && !paid &&
+            !c.execution_time.reservations.some(r => r.call_event_id === action.event_id) &&
+            !batchEvents.some(e => (e.payload.type === "action.observation" || e.payload.type === "application.receipt" ||
+              e.payload.type === "action.reconciliation") && e.payload.action_event_id === action.event_id);
+          const recovering = !!previous && !undispatched;
+          const timing = !recovering && !paid ? await this.reserveTime(execution, action, "tool", undispatched ? head! : undefined) : undefined;
+          try { outcome = await this.act(timing?{...execution,signal:timing.signal}:execution, event, action, recovering); }
           catch (error) {
             if (error instanceof CreationActionAdmissionError && error.message === "action_not_owned") {
               const owner = (await this.#d.journal.readHead(id))?.continuation;
@@ -1039,7 +1111,7 @@ export class CreationRunner {
             const latest = await this.state(id);
             const ledgerOperation = latest.operations.find(o => o.id === (action.payload.type === "action.intent" ? action.payload.operation_id : ""));
             const pendingOperation = ledgerOperation && ["prepared", "dispatched", "running", "unknown"].includes(ledgerOperation.status);
-            const uncertain = pendingOperation || (!ledgerOperation && !!previous && !(error instanceof CreationActionAdmissionError));
+            const uncertain = pendingOperation || (!ledgerOperation && !!previous && !(error instanceof CreationActionAdmissionError) && recovering);
             const proposalConflict = !uncertain && event.payload.decision.type === "revise_document" && error instanceof CreationSessionError && error.proposal_conflict
               ? { proposal_conflict: error.proposal_conflict, affected_ids: [...error.affected_ids] }
               : {};
@@ -1205,6 +1277,11 @@ export class CreationRunner {
           const preflight=planningObservation?.payload.type==="planning.preflight" && planningObservation.document_revision===state.document.revision && planningObservation.stage===current_stage && planningObservation.payload.work_id===state.document.id ? planningObservation.payload : undefined;
           const feedbackFocus = currentFeedback && await feedbackFocusForState(state, currentFeedback, this.#d.sessions.store);
           const productionContinuation = projectProductionContinuation(state);
+          const remainingTools = minimumRemaining(c.tool_call_limit===null?null:c.tool_call_limit-c.tool_calls,state.parent_allowance?.max_tool_calls==null?null:Math.max(0,state.parent_allowance.max_tool_calls-(state.tool_calls?.length??0)));
+          const sourceBatchAllowed = !conversationId && !selectExecution && phase === "working" &&
+            !state.session.pending_review && !applied.some(page => page.trial_id) && (remainingTools === null || remainingTools >= 4) &&
+            ["workspace.stat","workspace.import","creation.source.adopt"].every(id =>
+              context.task.allowed_commands.some(tool => tool.id === id && tool.version === "1.0.0"));
           turn = parseCreationTurn({ schema_version: 2, task_session_id: id, ...(feedbackPending && outputRepair && outputRepair.trusted_sequence === trustedSequence && outputRepair.context_digest === await digest(outputContext(state)) ? { output_feedback: outputRepair.feedback } : {}), scope, ...(project_id ? { project_id } : {}), current_stage, phase, execution_policy, document: JSON.parse(canonicalCreationValue(state.document)), current_work_ref:{id:state.document.id,revision:state.document.revision,digest:await digest(state.document,canonicalCreationValue)}, ...(state.initial_work_kinds?{initial_work_kinds:state.initial_work_kinds}:{}),
             ...(execution_policy.mode==="plan_review"&&execution_policy.approved_plan_revision===null&&planningObservation?.payload.type==="planning.observation"&&planningObservation.document_revision<=state.document.revision?{planning_feedback:{...planningObservation.payload,document_revision:planningObservation.document_revision,stage:planningObservation.stage}}:{}),
             ...(execution_policy.mode==="plan_review"&&execution_policy.approved_plan_revision===null&&preflight?{planning_preflight_feedback:{type:preflight.type,operation_id:preflight.operation_id,user_message_event_id:preflight.user_message_event_id,work_id:preflight.work_id,issues:preflight.issues,document_revision:state.document.revision,stage:current_stage}}:{}),
@@ -1212,6 +1289,7 @@ export class CreationRunner {
             ...(hasCurrentUserContext && resources.native_outcome ? {native_outcome:resources.native_outcome} : {}),
             ...(resources.series_episode_baselines?.length ? {series_episode_baselines:resources.series_episode_baselines} : {}),
             ...(selectExecution ? { execution_selection: "agent" } : {}),
+            ...(sourceBatchAllowed ? { source_batch_allowed: true } : {}),
             ...(productionContinuation ? { production_continuation: productionContinuation } : {}),
             messages, ...(retainedHistory.latestUser?.payload.type==="user.message"?{current_user_request:{event_id:retainedHistory.latestUser.event_id,sequence:retainedHistory.latestUser.sequence,text:retainedHistory.latestUser.payload.text}}:{}), ...(checkpoint?{context_checkpoint:checkpoint}:{}), review_state: {
               ...(state.session.pending_review ? { pending_review: (({ summary: _summary, ...ref }) => ref)(state.session.pending_review) } : {}),
@@ -1219,7 +1297,7 @@ export class CreationRunner {
             }, observations: orderedObservations.filter(o => selectedObservations.has(o)), tools: this.#d.registry.creationDescriptors(context.task.allowed_commands,{defer_large_schemas:context.task.allowed_commands.some(ref=>ref.id==="creation.tools.describe")}).filter(tool=>hostDecision?tool.tool.id==="creation.review.delegate":!conversationId||tool.side_effect!=="external-cost"),
             ...(resources.execution_inputs?{execution_inputs:resources.execution_inputs}:{}),resource_catalog: catalog, resource_context_issues: resources.diagnostics ?? [],...(resources.source_links?{source_links:resources.source_links}:{}),...(resources.file_references?{file_references:resources.file_references}:{}),
             ...(resources.asset_references?.length ? { asset_references: resources.asset_references } : {}),
-            ...(c.execution_time&&c.execution_time.policy.max_active_ms!==null?{remaining_active_ms:c.execution_time.policy.max_active_ms-c.execution_time.charged_ms}:{}), remaining_model_calls: c.model_call_limit===null?null:c.model_call_limit - c.model_calls, remaining_tool_calls: minimumRemaining(c.tool_call_limit===null?null:c.tool_call_limit-c.tool_calls,state.parent_allowance?.max_tool_calls==null?null:Math.max(0,state.parent_allowance.max_tool_calls-(state.tool_calls?.length??0))) });
+            ...(c.execution_time&&c.execution_time.policy.max_active_ms!==null?{remaining_active_ms:c.execution_time.policy.max_active_ms-c.execution_time.charged_ms}:{}), remaining_model_calls: c.model_call_limit===null?null:c.model_call_limit - c.model_calls, remaining_tool_calls: remainingTools });
           // Prompt admission re-parses complete candidates. Let the host service
           // its execution heartbeat and cancellation between bounded candidates.
           await recoverySleep(0,input.signal);
@@ -1341,6 +1419,21 @@ export class CreationRunner {
               ...(onProposal ? { onProposal } : {}),
             }),
           });
+          if (decision.type === "command" && decision.source_batch) {
+            if (!turn.source_batch_allowed) throw new CreationToolReviewError("disabled");
+            const overBudget = turn.remaining_tool_calls !== null && decision.source_batch.files.length * 3 + 1 > turn.remaining_tool_calls;
+            try {
+              if (overBudget) throw Error("source_batch_tool_limit");
+              nextSourceStep(decision.source_batch, [], state.document, decision.assistant_message);
+            } catch {
+              await timing?.settle();
+              await append(id, { type:"model.failure", ...run, request_event_id:request.event.event_id,
+                message: overBudget ? "Source batch exceeds tool budget" : "Invalid source batch" }, request.event);
+              const reason = overBudget ? "tool_budget" : "model_request_failed";
+              await append(id, { type:"continuation.yield", ...run, reason });
+              return {status:"blocked", reason};
+            }
+          }
           // Keep an unchanged preflight blocker or exhausted planning episode out of another plan request.
           if((turn.planning_feedback||turn.planning_preflight_feedback)&&decision.type==="reply"&&decision.planning_intent==="ready")decision={...decision,planning_intent:"none"};
         }

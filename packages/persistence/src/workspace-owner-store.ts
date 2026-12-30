@@ -118,6 +118,21 @@ export class FileWorkspaceOperationStore {
       return true;
     });
   }
+  /** Record a preflight conflict atomically with respect to reservation. A pending import may already have effects. */
+  async rejectUnstartedImport(operationId: string, bindingDigest: string) {
+    const id = historyDigest.parse(operationId), binding = historyDigest.parse(bindingDigest);
+    return withAgentRecordLease(this.root, "workspace-imports-v2", id, async () => {
+      const original = await this.get(id);
+      if (original?.binding_sha256 !== binding) throw Error("workspace_import_conflict");
+      const slot = await readAgentRecord(this.root, "workspace-imports-v2", id, value => importEvidenceSchema.parse(value), value => value.operation_id);
+      if (slot) return slot.receipt ?? undefined;
+      const receipt = workspaceMutationReceiptSchema.parse({
+        schema_version: 1, operation_id: id, binding_sha256: binding, status: "conflict", sha256: null, byte_count: 0,
+      });
+      await writeAgentRecord(this.root, "workspace-imports-v2", id, { operation_id: id, receipt }, undefined, { createOnly: true });
+      return receipt;
+    });
+  }
   /** Close the exact expired reservation. A completion that won the race remains authoritative. */
   async denyPendingImport(operationId: string, bindingDigest: string) {
     const id = historyDigest.parse(operationId), binding = historyDigest.parse(bindingDigest);

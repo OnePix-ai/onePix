@@ -30,6 +30,31 @@ it.each(["allow","deny","error"] as const)("presents the actual immutable propos
   expect(result.status).toBe(outcome==="allow"?"awaiting_review":"blocked");
 });
 
+it("sends the full source preparation plan to DSH as one local write, never as a stat-only review",async()=>{
+  const locator={root_id:"root_global",path:"sample.png"};
+  const batch={...command,tool:{id:"workspace.stat",version:"1.0.0"},input:{schema_version:1,operation:"stat",...locator},
+    source_batch:{schema_version:1 as const,files:[{...locator,id:"scene"}]}};
+  let allowed=false;
+  async function* run():CreationStepFlow{
+    try {
+      yield {...request("batch"), tools:[{tool:batch.tool,description:"Inspect file"}],decide:async()=>batch};
+      allowed=true;
+    } catch { return {status:"blocked",reason:"model_authorization_denied"}; }
+    return {status:"yielded",reason:"reply"};
+  }
+  const seen:string[]=[];
+  const result=await driveConversation(run(),"pinned",async(_id,input)=>{
+    seen.push(input.messages.at(-1)!);
+    return JSON.stringify({decision:"deny",risk:"medium"});
+  });
+  expect(result.status).toBe("blocked");
+  expect(allowed).toBe(false);
+  expect(seen).toHaveLength(1);
+  expect(seen[0]).toContain("prepare_sources");
+  expect(seen[0]).toContain("sample.png");
+  expect(seen[0]).toContain("revise_document");
+});
+
 it("drives two commands in order and stops on durable review without another model call", async () => {
   const received: unknown[] = [];
   async function* run(): CreationStepFlow {

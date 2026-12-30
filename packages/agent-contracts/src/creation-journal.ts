@@ -6,13 +6,14 @@ import {creationExecutionTimePolicySchema,MAX_CREATION_DISPATCH_MS} from "./crea
 import { phaseFeedbackPayloadSchemas,phaseFeedbackSlotSchema } from "./creation-phase-feedback.js";
 import { creationAppliedResourceProofsSchema, creationResourceContextIssuesSchema } from "./creation-port.js";
 import { creationAuxiliaryModelCallSchema } from "./creation-auxiliary-model.js";
-import { resourceChangesPageSchema, artifactRefSchema, creationProcessSummarySchema, creationStageSchema, taskIdSchema, taskSessionIdSchema } from "@onepix/domain";
+import { resourceChangesPageSchema, artifactRefSchema, creationProcessSummarySchema, creationStageSchema, sha256Schema, taskIdSchema, taskSessionIdSchema } from "@onepix/domain";
 import { z } from "zod";
 import { collaborationProgressSchema, taskMessageImagesSchema } from "@onepix/domain";
 import { providerFailureCodeSchema, providerFailurePhaseSchema } from "@onepix/model-ports/provider-failure";
 import { providerLocalConfigurationIssueSchema } from "@onepix/domain";
 import {productionAssessmentSchema} from "@onepix/domain";
-import { creationDecisionSchema, creationPlanningObservationSchema, creationPlanningPreflightSchema } from "./creation.js";
+import { creationDecisionSchema, creationPlanningObservationSchema, creationPlanningPreflightSchema, MAX_SOURCE_BATCH_FILES } from "./creation.js";
+import { workspaceCommandSchema } from "./workspace.js";
 import { isSecretBearingString, preflightJsonValue, type JsonValue } from "./safety.js";
 
 /** Leaves ample room for the guarded JSON record and its digest envelope. */
@@ -22,6 +23,9 @@ const id = z.string().min(1).max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/u);
 const text = z.string().max(256 * 1024);
 const run = { continuation_id: id };
 const conversational = { ...run, conversation_id: id.optional() };
+const sourceIndex = integer.max(MAX_SOURCE_BATCH_FILES * 3);
+const sourceStep = z.object({ previous_decision_event_id:id, index:sourceIndex.min(1) }).strict();
+const sourceAdoptInput = z.object({schema_version:z.literal(1),import_operation_id:sha256Schema}).strict();
 const pausedModelLimit = creationModelRateLimitSchema.extend({outcome:z.literal("paused"),delay_ms:z.never().optional()});
 const conversationBinding = z.object({collaboration_followup:z.literal(true).optional(),outer_action:z.object({event_id:id,operation_id:id,digest:z.string().regex(/^[a-f0-9]{64}$/u)}).strict().optional(),message_event_id:id,message_sequence:integer,message_digest:z.string().regex(/^[a-f0-9]{64}$/u),state_revision:integer,model_call_count:integer.optional(),tool_call_count:integer.optional(),work_digest:z.string().regex(/^[a-f0-9]{64}$/u),scope_digest:z.string().regex(/^[a-f0-9]{64}$/u),review_digest:z.string().regex(/^[a-f0-9]{64}$/u),policy_digest:z.string().regex(/^[a-f0-9]{64}$/u),model_digest:z.string().regex(/^[a-f0-9]{64}$/u),phase:z.enum(["working","awaiting_review","completed"])}).strict();
 const eventBinding = { document_revision: integer, stage: creationStageSchema };
@@ -61,6 +65,8 @@ const payload = z.discriminatedUnion("type", [
     model_call_limit: integer.min(1).nullable(), tool_call_limit: integer.nullable(), quota_from_continuation_id:id.optional(),
   }).strict(),
   z.object({type:z.literal("continuation.resume"),...run,reason:text}).strict(),
+  z.object({type:z.literal("source.batch.resume"), ...run, decision_event_id:id, request_event_id:id,
+    request_digest:z.string().regex(/^[a-f0-9]{64}$/u)}).strict(),
   z.object({type:z.literal("execution.time.reserve"),...conversational,call_event_id:id,kind:z.enum(["model","tool"]),reserved_ms:integer.min(1).max(MAX_CREATION_DISPATCH_MS)}).strict(),
   z.object({type:z.literal("execution.time.settle"),...conversational,call_event_id:id,elapsed_ms:integer.max(MAX_CREATION_DISPATCH_MS)}).strict(),
   z.object({type:z.literal("continuation.yield"), ...run, reason:text,
@@ -83,7 +89,8 @@ const payload = z.discriminatedUnion("type", [
       ![p.task, p.advice, p.skill, p.reply_to, ...p.tools, ...(p.sources ?? [])].some(value => value && isSecretBearingString(value)),
     "Unsafe collaboration text"),
   }).strict(),
-  z.object({ type: z.literal("model.decision"), ...conversational, host_decision:z.literal(true).optional(), request_event_id: id, decision: creationDecisionSchema }).strict(),
+  z.object({ type: z.literal("model.decision"), ...conversational, host_decision:z.literal(true).optional(),
+    request_event_id: id, source_step:sourceStep.optional(), decision: creationDecisionSchema }).strict(),
   z.object({ type: z.literal("model.failure"), ...conversational, request_event_id: id, message: text,
     rate_limit: pausedModelLimit.optional(),
     provider_phase: providerFailurePhaseSchema.optional(),
@@ -143,8 +150,16 @@ export const creationJournalEventSchema = z.preprocess((value, context): unknown
 const decisionRef = z.object({
   event_id: id, action_status: z.enum(["pending", "completed"]),
   type: z.enum(["reply", "command", "revise_document", "submit_review"]),
+  source_batch:z.object({
+    request_event_id:id, index:sourceIndex, count:integer.min(1).max(MAX_SOURCE_BATCH_FILES),
+    succeeded:z.literal(true).optional(),
+  }).strict().optional(),
   ...eventBinding,
-}).strict();
+}).strict().superRefine(({source_batch:batch, type, action_status}, context) => {
+  if (batch && (batch.index > batch.count * 3 || type !== (batch.index === batch.count * 3 ? "revise_document" : "command") ||
+      batch.succeeded && action_status !== "completed"))
+    context.addIssue({code:"custom",path:["source_batch"],message:"Invalid source preparation cursor"});
+});
 const conversationCursor = z.object({
   active_compaction:z.object({event_id:id,through_sequence:integer,history_digest:z.string().regex(/^[a-f0-9]{64}$/u),source_count:integer.min(1),...eventBinding}).strict().optional(),
   conversation_id:id,binding:conversationBinding,revision_receipt:integer.optional(),
@@ -174,7 +189,7 @@ export const creationContinuationSchema = z.object({
     (value.active_request && value.active_decision) || (value.active_compaction && (value.active_request || value.active_decision || value.active_action || value.conversation || value.phase_feedback)) ||
     (value.conversation && (value.active_request || value.phase_feedback || (value.conversation.active_request && value.conversation.active_decision) || (value.conversation.active_compaction && (value.conversation.active_request || value.conversation.active_decision || value.conversation.active_action)) || (value.conversation.active_action && !value.conversation.active_decision))) ||
     new Set(value.consumed_conversations).size !== value.consumed_conversations.length ||
-    (value.active_action && !value.active_decision) ||
+    (value.active_action && !value.active_decision) || value.conversation?.active_decision?.source_batch ||
     (value.phase_feedback&&value.status==="active"&&(!value.active_action||value.phase_feedback.binding.action_event_id!==value.active_action.event_id||value.phase_feedback.binding.operation_id!==value.active_action.operation_id))||
     new Set(value.consumed_phase_feedback??[]).size!==(value.consumed_phase_feedback??[]).length||
     (value.status !== "active" && !(value.status==="cancelled"&&value.conversation) && (value.active_request || value.active_action || value.active_decision || value.active_compaction))
@@ -269,6 +284,11 @@ export function reduceCreationJournal(previous: CreationJournalHeadV2 | undefine
         // The journal store verifies original action/decision/operation references.
         // Cancellation and conservative reservations remain exactly as committed.
         requireTransition(c.status === "cancelled" && !c.conversation && !c.phase_feedback);
+        break;
+      case "source.batch.resume":
+        requireTransition(!c.conversation && !c.phase_feedback && c.active_decision?.event_id === p.decision_event_id &&
+          c.active_decision.source_batch?.request_event_id === p.request_event_id &&
+          c.active_decision.document_revision === event.document_revision && c.active_decision.stage === event.stage);
         break;
       case "continuation.resume":
         requireTransition(c.status==="yielded"&&idle&&!c.conversation&&!c.phase_feedback);c.status="active";break;
@@ -396,7 +416,54 @@ export function reduceCreationJournal(previous: CreationJournalHeadV2 | undefine
         if(nested)delete c.conversation!.response;
         lane.active_request = { event_id: event.event_id, status: "unknown", document_revision: event.document_revision, stage: event.stage };
         break;
-      case "model.decision": case "model.failure": case "model.unknown": case "model.retry": {
+      case "model.decision": {
+        let batch: z.infer<typeof decisionRef>["source_batch"];
+        const decision = p.decision;
+        if (p.source_step) {
+          // Only an immediately preceding successful batch action can replace
+          // the active decision. No model request or delegated authority is created.
+          const prior = c.active_decision, cursor = prior?.source_batch;
+          const { index, previous_decision_event_id } = p.source_step;
+          requireTransition(!nested && !p.host_decision && !c.conversation && !c.phase_feedback &&
+            !c.active_request && !c.active_action && prior?.type === "command" && prior.action_status === "completed" &&
+            prior.event_id === previous_decision_event_id && prior.event_id !== event.event_id &&
+            prior.document_revision === event.document_revision && prior.stage === event.stage &&
+            cursor?.succeeded && cursor.request_event_id === p.request_event_id && index === cursor.index + 1);
+          if (index === cursor.count * 3) {
+            requireTransition(decision.type === "revise_document" && !decision.execution_mode &&
+              decision.document.revision === event.document_revision + 1);
+          } else {
+            requireTransition(decision.type === "command" && !decision.source_batch && !decision.skill_trial &&
+              decision.tool.version === "1.0.0");
+            if (index % 3 === 2) {
+              requireTransition(decision.tool.id === "creation.source.adopt" && sourceAdoptInput.safeParse(decision.input).success);
+            } else {
+              const operation = index % 3 === 0 ? "stat" : "import";
+              const input = workspaceCommandSchema.safeParse(decision.input);
+              requireTransition(decision.tool.id === `workspace.${operation}` && input.success && input.data.operation === operation);
+            }
+          }
+          batch = {request_event_id:p.request_event_id,index,count:cursor.count};
+        } else {
+          const request = lane.active_request;
+          requireTransition(request !== undefined && request.event_id === p.request_event_id &&
+            event.document_revision === request.document_revision && event.stage === request.stage);
+          requireTransition(!!p.host_decision === followup);
+          if (followup) requireTransition(
+            decision.type==="reply" && decision.planning_intent!=="ready" ||
+            decision.type==="command" && decision.tool.id==="creation.review.delegate",
+          );
+          if (decision.type === "command" && decision.source_batch) {
+            requireTransition(!nested && !p.host_decision && !c.conversation);
+            batch = {request_event_id:p.request_event_id,index:0,count:decision.source_batch.files.length};
+          }
+          delete lane.active_request;
+        }
+        lane.active_decision = {event_id:event.event_id,action_status:"pending",type:decision.type,
+          document_revision:event.document_revision,stage:event.stage,...(batch ? {source_batch:batch} : {})};
+        break;
+      }
+      case "model.failure": case "model.unknown": case "model.retry": {
         const request = lane.active_request;
         requireTransition(request !== undefined && request.event_id === p.request_event_id);
         if (p.type === "model.retry" && p.rate_limit) {
@@ -409,15 +476,6 @@ export function reduceCreationJournal(previous: CreationJournalHeadV2 | undefine
           requireTransition(p.message === "Model request failed: RATE_LIMITED" && !p.configuration_issue && !p.output_validation);
         }
         if (p.type === "model.retry" && p.output_repair) requireTransition(p.output_repair.feedback.failed_request_event_id === request.event_id && event.document_revision === request.document_revision && event.stage === request.stage);
-        if (p.type === "model.decision") {
-          requireTransition(event.document_revision === request.document_revision && event.stage === request.stage);
-          requireTransition(!!p.host_decision === followup);
-          if (followup) requireTransition(
-            p.decision.type==="reply" && p.decision.planning_intent!=="ready" ||
-            p.decision.type==="command" && p.decision.tool.id==="creation.review.delegate",
-          );
-          lane.active_decision = { event_id: event.event_id, action_status: "pending", type: p.decision.type, document_revision: event.document_revision, stage: event.stage };
-        }
         if(p.type==="model.unknown"){const reservation=c.execution_time?.reservations.find(item=>item.call_event_id===p.request_event_id);if(reservation)reservation.retained=true;}
         if (p.type !== "model.unknown") delete lane.active_request;
         break;
@@ -437,11 +495,14 @@ export function reduceCreationJournal(previous: CreationJournalHeadV2 | undefine
       case "application.receipt": case "action.observation":
         if(p.type==="application.receipt"&&nested&&lane.active_decision?.type==="revise_document")c.conversation!.revision_receipt=p.receipt_revision;
         requireTransition(lane.active_action !== undefined && lane.active_action.event_id === p.action_event_id && lane.active_action.operation_id === p.operation_id);
+        if (lane.active_decision?.source_batch) requireTransition(lane.active_action.document_revision === event.document_revision &&
+          lane.active_action.stage === event.stage && lane.active_action.decision_event_id === lane.active_decision.event_id);
         if(p.type==="action.observation"&&["unknown","running"].includes(p.status)){const reservation=c.execution_time?.reservations.find(item=>item.call_event_id===p.action_event_id);if(reservation)reservation.retained=true;}
         if (p.type === "action.observation" && (p.status === "succeeded" || p.status === "failed")) {
           requireTransition(lane.active_decision !== undefined&&!c.phase_feedback&&(!c.conversation||nested));
           delete lane.active_action;
           lane.active_decision.action_status = "completed";
+          if (lane.active_decision.source_batch && p.status === "succeeded") lane.active_decision.source_batch.succeeded = true;
         }
         break;
       case "assistant.response":

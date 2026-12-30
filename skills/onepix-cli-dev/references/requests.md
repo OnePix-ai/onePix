@@ -113,7 +113,27 @@ This example prepares a new global task. Replace the sample names with the selec
 
 When preparing several references, reuse the matching selected files and verified receipts already in this work. For new attachments, group authorized files in one `file-references` call and retry only unresolved rows after checking their status. A folder selection grants no additional access.
 
-Inside a creation task, use the advertised tools. For an unbound workspace media file that needs a work artifact, obtain its digest with `workspace.stat`, use `workspace.import` and pass the committed operation ID to `creation.source.adopt`. For a published asset use its exact available version with `assets.adopt`. Keep separate approvals and receipts for each item. Once all needed artifacts are verified, combine related bindings in one `revise_document` against the current revision when review and dependency rules permit. Preserve unrelated locks and reconcile unknown outcomes before proceeding.
+Inside a creation task, prefer the standalone `revise_document` proposal below when the Agent output schema offers `document.prepare_sources`. The same Agent handles requests from the app and CLI. This proposal is internal to the Agent. Use `file-references` for CLI attachments.
+
+```json
+{
+  "schema_version": 2,
+  "type": "revise_document",
+  "assistant_message": "Prepare the selected image and audio for this work.",
+  "document": {
+    "prepare_sources": [
+      { "root_id": "root_project", "path": "media/character.png", "id": "character_ref" },
+      { "root_id": "root_project", "path": "media/dialogue.wav", "id": "dialogue_ref" }
+    ]
+  }
+}
+```
+
+Group 1–8 new workspace files within the advertised limit. Supported extensions are `jpeg`, `jpg`, `png`, `webp`, `mp4`, `webm`, `wav`, `mp3`, `m4a`, `ogg` and `flac`. Extension matching ignores case. Preserve the exact spelling of authorized roots and relative paths. Give each file a distinct new local artifact ID. Send no other document changes or execution mode.
+
+An unsupported extension rejects the proposal before execution. Use the feedback to correct the affected row. For accepted proposals the host checks, imports and adopts each file with its own permissions and receipts, then applies one document revision. Reconcile unknown outcomes and reuse verified receipts before retrying any remaining work.
+
+If the batch is unavailable, obtain the file digest with `workspace.stat`, use `workspace.import` and pass the committed operation ID to `creation.source.adopt`. For a published asset use its exact available version with `assets.adopt`. Combine verified bindings in one `revise_document` against the current revision when review and dependency rules permit. Preserve unrelated locks.
 
 ## Agent execution choices
 
