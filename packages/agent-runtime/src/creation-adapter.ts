@@ -13,6 +13,7 @@ import { TextGenerationImagesUnavailableError } from "@onepix/model-ports";
 import { CreationDecisionOutputFailure } from "@onepix/agent-contracts/creation-output-failure";
 import {
   creationDecisionSchema,
+  MAX_SOURCE_BATCH_FILES, SOURCE_BATCH_FORMATS, sourceBatchSchema,
   creationContextCompactionInputSchema, creationContextSummarySchema,
   type CreationContextCompactionInputV1, type CreationContextSummaryV1,
   creationOutputDecisionTypeSchema,
@@ -39,6 +40,15 @@ export interface OpenAiAgentsCreationAdapterConfig {
 }
 
 const recoveryChatReply = creationDecisionSchema.options[0].safeExtend({planning_intent:z.literal("none").optional()});
+// Batch metadata is host-authored. Never admit or advertise it on a model command.
+const {source_batch: _hostBatch, ...modelCommandFields} = creationDecisionSchema.options[1].shape;
+const modelCommand = z.strictObject(modelCommandFields);
+function sourceBatchLimit(turn: CreationTurnV2) {
+  if (!turn.source_batch_allowed || !["workspace.stat", "workspace.import", "creation.source.adopt"]
+    .every(id => turn.tools.some(({tool}) => tool.id === id && tool.version === "1.0.0"))) return 0;
+  return turn.remaining_tool_calls === null ? MAX_SOURCE_BATCH_FILES
+    : Math.max(0, Math.min(MAX_SOURCE_BATCH_FILES, Math.floor((turn.remaining_tool_calls - 1) / 3)));
+}
 
 function decisionSchema(turn: CreationTurnV2) {
   if (turn.recovery_chat) return recoveryChatReply;
@@ -54,20 +64,33 @@ function decisionSchema(turn: CreationTurnV2) {
   }
   return z.discriminatedUnion("type", [options[0], options[1], revision, options[3]]);
 }
-function outputType(turn: CreationTurnV2, sources: AudioSources): JsonSchemaDefinition {
+function outputType(schema: ReturnType<typeof modelDecisionSchema>): JsonSchemaDefinition {
   return { type: "json_schema", name: "onepix_creation_decision_v2", strict: false,
     schema: { type: "object", properties: {}, required: [], additionalProperties: true,
-      ...portableJsonSchemaFromZod(modelDecisionSchema(turn, sources), { reuseDefinitions: true }) } };
+      ...portableJsonSchemaFromZod(schema, { reuseDefinitions: true }) } };
 }
 function modelDecisionSchema(turn:CreationTurnV2,sources:AudioSources){
  if(turn.recovery_chat)return recoveryChatReply;
  const options=creationDecisionSchema.options;
  const revision=z.object({...options[2].omit({execution_mode:true}).shape,
    ...(turn.execution_selection ? {execution_mode:options[2].shape.execution_mode.unwrap()} : {}),
-   document:creationDocumentProposalSchema(turn.document,turn.initial_work_kinds,sources)}).strict();
+   document:creationDocumentProposalSchema(turn.document,turn.initial_work_kinds,sources,sourceBatchLimit(turn))}).strict();
  return turn.execution_policy.mode==="plan_review"&&turn.execution_policy.approved_plan_revision===null?
-  z.discriminatedUnion("type",[options[0].safeExtend({planning_intent:options[0].shape.planning_intent.unwrap()}),options[1],revision]):
-  z.discriminatedUnion("type",[options[0],options[1],revision,options[3]]);
+  z.discriminatedUnion("type",[options[0].safeExtend({planning_intent:options[0].shape.planning_intent.unwrap()}),modelCommand,revision]):
+  z.discriminatedUnion("type",[options[0],modelCommand,revision,options[3]]);
+}
+function compileModelProposal(turn: CreationTurnV2, proposal: z.infer<ReturnType<typeof modelDecisionSchema>>, sources: AudioSources) {
+  if (proposal.type !== "revise_document") return proposal;
+  if ("prepare_sources" in proposal.document) {
+    const batch = sourceBatchSchema.safeParse({schema_version: 1, files: proposal.document.prepare_sources});
+    if (!batch.success) throw new z.ZodError(batch.error.issues.map(issue =>
+      ({...issue, path: ["document", "prepare_sources", ...issue.path.slice(1)]})));
+    const {root_id, path} = batch.data.files[0]!;
+    return {schema_version: 2, type: "command", assistant_message: proposal.assistant_message,
+      tool: {id: "workspace.stat", version: "1.0.0"}, input: {schema_version: 1, operation: "stat", root_id, path},
+      source_batch: batch.data};
+  }
+  return {...proposal, document: compileCreationDocumentProposal(turn.document, proposal.document, turn.initial_work_kinds, sources)};
 }
 /** Internal diagnostic projection; accessors and inherited model properties are never evaluated. */
 export function creationOutputDecisionType(value: unknown): CreationDecisionV2["type"] | undefined {
@@ -80,6 +103,7 @@ export function creationOutputDecisionType(value: unknown): CreationDecisionV2["
   } catch { return undefined; }
 }
 const decisionRootFields = new Set(creationDecisionSchema.options.flatMap(option => Object.keys(option.shape)));
+decisionRootFields.delete("source_batch");
 function rootDiagnosticPaths(issue: z.core.$ZodIssueUnrecognizedKeys): (string | number)[][] {
   const known = issue.keys.filter(key => decisionRootFields.has(key));
   return known.length ? [...(known.length < issue.keys.length ? [[]] : []), ...known.map(key => [key])] : [[]];
@@ -211,10 +235,14 @@ function creationInstructions(turn: CreationTurnV2): string {
   const showSkillRouting = turn.tools.some(({ tool }) => tool.id === "resources.discover") ||
     execution?.managed_resource_directory?.items.some(item => item.when_to_use || item.candidate_reason === "skill_shadowed");
   const showWorkspacePatch = turn.tools.some(({ tool }) => tool.id === "workspace.patch");
+  const batchLimit = sourceBatchLimit(turn);
   const showDeliveryRate = turn.document.work_kind === "video" && turn.document.delivery_fps !== undefined ||
     frameRateMention.test(turn.current_user_request?.text ?? "") || turn.messages.some(message => message.role === "user" && frameRateMention.test(message.text));
   const retainedProviderFeedback = turn.planning_feedback?.code === "provider_error" && turn.planning_feedback.diagnostic.planning_feedback;
   return [baseInstructions, ...(!approved || approved === "standard" ? [standardDirectVideoGuidance] : []),
+    ...(batchLimit ? [
+      `For fresh authorized workspace images, audio and video prefer one revise_document with document.prepare_sources=[{root_id,path,id}] (1–${batchLimit} distinct files) alone. Only ${Object.keys(SOURCE_BATCH_FORMATS).join(", ")} extensions are supported, case-insensitive. Preserve exact relative paths and use unique new local artifact IDs. The host checks, imports and adopts each file before a single document edit. Reuse verified receipts and never resubmit unresolved operations.`,
+    ] : []),
     ...(turn.tools.some(({ tool }) => tool.id === "pipeline.execute") ? [
       'For pipeline.execute, invalid_type at ["input"] with expected_type=object means input.input is missing or malformed. Build it from the selected schema and verified sources. Never submit kind alone as a probe or invent missing production data.',
       'For input.kind="series-production", input.input must include schema_version, work, series_id, manifest, bible, requested_episode_ids, repair_limits, scripts, shared_assets and episodes. Check episode_id, recipe and entity_bindings for each episode against the described schema before proposing execution.',
@@ -304,7 +332,7 @@ function modelObservations(observations:CreationTurnV2["observations"]):Creation
  }).reverse();
 }
 function creationInput(turn: CreationTurnV2, resources: readonly CreationAppliedResourceV1[], sources: AudioSources, inlineImageIds: readonly string[] = [], nativeProposal = false): string {
-    const { context_checkpoint, current_user_request, output_feedback, planning_feedback, planning_preflight_feedback, feedback_focus, production_continuation, native_outcome, series_episode_baselines, execution_inputs, messages, observations:rawObservations, source_links,file_references:_files, asset_references, tools, document, current_work_ref, resource_catalog, resource_context_issues, prior_recovery_chat, ...state } = turn;
+    const { context_checkpoint, current_user_request, output_feedback, planning_feedback, planning_preflight_feedback, feedback_focus, production_continuation, native_outcome, series_episode_baselines, execution_inputs, messages, observations:rawObservations, source_links,file_references:_files, asset_references, tools, document, current_work_ref, resource_catalog, resource_context_issues, prior_recovery_chat, source_batch_allowed:_batchGrant, ...state } = turn;
     const {observations:reads,file_references,partial,workspace_pages}=creationReadingContext(turn,modelObservations(rawObservations));
     const observations=reads.map(row=>{
       if(!current_user_request||!row.source_event)return row;
@@ -418,7 +446,7 @@ export class OpenAiAgentsCreationAdapter implements CreationDecisionPort {
     const instructions=creationInstructions(turn);
     const sources=creationAudioSources(turn);
     const inlineImageIds = this.capabilities.vision ? turn.messages[currentMessageIndex(turn)]?.images?.map(image => image.reference.id) : undefined;
-    const output = outputType(turn, sources);
+    const output = outputType(modelDecisionSchema(turn, sources));
     const nativeProposal = canUseProposal(this.capabilities.native_tool_calls, inlineImageIds?.length ?? 0, output);
     const input=creationInput(turn,parseCreationAppliedResources(rawResources),sources,inlineImageIds,nativeProposal);
     const measured=this.#config.model_provider.measureContext({input,systemInstructions:instructions,outputType:output,nativeProposal});
@@ -465,7 +493,8 @@ export class OpenAiAgentsCreationAdapter implements CreationDecisionPort {
       return source ? [source] : [];
     });
     const instructions = creationInstructions(turn);
-    const output = outputType(turn, sources);
+    const proposalSchema = modelDecisionSchema(turn, sources);
+    const output = outputType(proposalSchema);
     const nativeProposal = canUseProposal(this.capabilities.native_tool_calls, currentImages.length, output);
     const run = (images: typeof admittedImages) => {
       const model = images.length ? model_provider.modelWithImages(images.map(image => image.resource)) : model_provider.getModel(model_id);
@@ -492,8 +521,8 @@ export class OpenAiAgentsCreationAdapter implements CreationDecisionPort {
       const snapshot=preflightSafeJsonValue(result.finalOutput,{maxArrayItems:4096,maxDepth:64,maxNodes:65536,maxObjectKeys:2048,maxSerializedBytes:1024*1024,maxStringBytes:1024*1024});
       if(!snapshot.ok)throw new TypeError("Invalid bounded creation proposal");
       received = snapshot.value;
-      const proposal=modelDecisionSchema(turn,sources).parse(snapshot.value);
-      const compiled=proposal.type==="revise_document"?{...proposal,document:compileCreationDocumentProposal(turn.document,proposal.document,turn.initial_work_kinds,sources)}:proposal;
+      const proposal=proposalSchema.parse(snapshot.value);
+      const compiled=compileModelProposal(turn,proposal,sources);
       let decision=decisionSchema(turn).parse(parseCreationDecision(compiled));
       if((turn.planning_feedback||turn.planning_preflight_feedback)&&decision.type==="reply"&&decision.planning_intent==="ready")decision={...decision,planning_intent:"none"};
       if(decision.type==="reply"&&decision.planning_intent==="ready"){
@@ -506,7 +535,7 @@ export class OpenAiAgentsCreationAdapter implements CreationDecisionPort {
     catch (error) {
       // No proposal was applied; only finite type/constraint facts and schema-owned paths become feedback.
       const schema = portableJsonSchemaFromZod(decisionSchema(turn));
-      const editFields = new Set(["bind_audio_sources", "bind_audio_tracks", "replace_dialogue_range", "adjust_audio_range", "timeline_edit"]);
+      const editFields = new Set(["prepare_sources", "bind_audio_sources", "bind_audio_tracks", "replace_dialogue_range", "adjust_audio_range", "timeline_edit"]);
       const isStandaloneEdit = (issue: z.core.$ZodIssue) => issue.path[0] === "document" &&
         typeof issue.path[1] === "string" && editFields.has(issue.path[1]);
       const issues = error instanceof z.ZodError ? initialDeclarationIssues(turn, received, error.issues).slice(0, 16).flatMap(issue => {

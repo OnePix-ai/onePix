@@ -341,6 +341,50 @@ it("imports canonical JSON through the bounded native facet and replays its orig
  const input={...request,command:{schema_version:1,root_id:"root_global",operation:"import",path:"episode.json",expected_sha256:resource.digest}},signal=new AbortController().signal,first=await host.execute(input,signal);expect(first).toMatchObject({status:"committed",sha256:resource.digest,byte_count:719,resource});expect(await host.lookup(input,signal)).toEqual(first);expect(await host.execute(input,signal)).toEqual(first);expect(copies).toBe(1);
 });
 
+it("[agent-perf] records a digest conflict before import and replays it only for the original request", async () => {
+  const { mkdtemp, realpath, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { FileWorkspaceOperationStore } = await import("@onepix/persistence");
+  const root = await realpath(await mkdtemp(join(tmpdir(), "onepix-import-conflict-")));
+  try {
+    const owner = original();
+    owner.grant.operations.push("import");
+    owner.grant.session_id = "task_session_01k00000000000000000000000";
+    const input = { ...request, session_id: owner.grant.session_id,
+      command: { schema_version: 1, root_id: owner.grant.root_id, operation: "import", path: "voice.wav", expected_sha256: "b".repeat(64) } };
+    const signal = new AbortController().signal;
+    let reads = 0, copies = 0, grantValid = true;
+    const build = () => new WorkspaceHost({
+      evidence: new FileWorkspaceOperationStore(root), now: () => Date.parse("2026-09-12T09:00:00Z"),
+      authenticate: async (_request, phase) => {
+        if (phase === "commit" && !grantValid) throw Error("revoked");
+        return owner;
+      },
+      files: {
+        workspaceRoot: async () => ({ canonical: root, root_identity: owner.grant.root_identity, revision: 0 }),
+        statRelative: async () => {
+          reads++;
+          return { node: { node_id: "voice", kind: "file", size: 5 }, sha256: "c".repeat(64) };
+        },
+        reference: async () => { copies++; throw Error("unexpected import"); },
+      } as never, native: {} as never,
+    });
+    grantValid = false;
+    await expect(build().execute(input, signal)).rejects.toThrow("workspace_authority_changed");
+    await expect(build().lookup(input, signal)).resolves.toMatchObject({ status: "retained" });
+    grantValid = true;
+    const result = await build().execute(input, signal);
+    expect(result).toMatchObject({ operation_id: owner.operation_id, status: "conflict", sha256: null, byte_count: 0 });
+    await expect(build().lookup(input, signal)).resolves.toEqual(result);
+    await expect(build().execute({ ...input, reconcile_import: true }, signal)).resolves.toEqual(result);
+    await expect(build().execute(input, signal)).resolves.toEqual(result);
+    await expect(build().lookup({ ...input, command: { ...input.command, path: "other.wav" } }, signal))
+      .rejects.toThrow("workspace_operation_conflict");
+    expect({ reads, copies }).toEqual({ reads: 2, copies: 0 });
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 it("recovers only the exact authorized pending import and keeps lookup read-only",async()=>{
  const owner=original();owner.grant.operations.push("import");
  const digest="b".repeat(64), resource={schema_version:1,id:`res_${"b".repeat(26)}`,task_id:owner.grant.task_id,digest};

@@ -123,6 +123,7 @@ function historicalInterruptionProjection() {
 
 export function isCreationConversationEvent(event: CreationJournalEventV2): boolean {
   const p=event.payload;
+  if (p.type === "model.decision" && p.source_step) return false;
   if ((p.type==="model.request" || p.type==="model.decision") && p.host_decision) return false;
   return p.type === "user.message" || p.type === "assistant.response" || p.type === "phase.feedback.response" || p.type === "planning.observation" ||
     p.type === "recovery.chat.message" || p.type === "recovery.chat.reply" ||

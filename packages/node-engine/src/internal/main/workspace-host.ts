@@ -77,7 +77,7 @@ export interface NativeWorkspacePort {
 interface Dependencies {
   readonly authenticate: (request: WorkspaceHostRequest, phase: "execute" | "commit" | "lookup" | "resume-import", signal: AbortSignal) => Promise<WorkspaceHostBinding>;
   readonly resources?: Pick<TaskResourceStore, "withStream">;
-  readonly evidence: Pick<FileWorkspaceOperationStore, "get" | "create" | "getCompletion" | "finishCompletion"> & Partial<Pick<FileWorkspaceOperationStore, "getImport" | "denyPendingImport" | "hasPendingImport" | "reserveImport" | "finishImport" | "getCompletionRecord">>;
+  readonly evidence: Pick<FileWorkspaceOperationStore, "get" | "create" | "getCompletion" | "finishCompletion"> & Partial<Pick<FileWorkspaceOperationStore, "getImport" | "denyPendingImport" | "hasPendingImport" | "reserveImport" | "rejectUnstartedImport" | "finishImport" | "getCompletionRecord">>;
   readonly files: ProjectFileService;
   readonly native: NativeWorkspacePort;
   readonly changed?: (scope: WorkspaceFileScopeV1, paths: readonly string[]) => void;
@@ -246,7 +246,13 @@ export class WorkspaceHost {
         const saved = await evidence.getImport(native.operation_id);
         if (saved) return this.#receipt(saved, native);
         const stat = await files.statRelative(scoped);
-        if (stat.sha256 !== command.expected_sha256 || stat.node.kind !== "file") throw Error("workspace_digest_conflict");
+        if (stat.sha256 !== command.expected_sha256 || stat.node.kind !== "file") {
+          if (recoveringImport || !evidence.rejectUnstartedImport) throw Error("workspace_digest_conflict");
+          await revalidate();
+          signal.throwIfAborted();
+          const receipt = await evidence.rejectUnstartedImport(native.operation_id, admission_sha256);
+          return receipt ? this.#receipt(receipt, native) : this.#retained(native);
+        }
         if (stat.node.size === undefined || stat.node.size > original.grant.max_bytes) throw Error("workspace_byte_budget_exhausted");
         await revalidate();
         if (!recoveringImport && !await evidence.reserveImport(native.operation_id)) return this.#retained(native);

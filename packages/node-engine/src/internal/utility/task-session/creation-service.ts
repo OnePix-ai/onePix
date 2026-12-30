@@ -2531,6 +2531,14 @@ export class CreationTaskSessionService {
     if(this.#recoveryChats.has(id))throw executionBusy();
     const events=await this.events(id);
     const previous=events.find(event=>event.event_id===`control_${hash(request.operation_id)}`);
+    if (previous?.payload.type === "source.batch.resume") {
+      const receipt = previous.payload;
+      if (receipt.request_digest !== intentDigest(request)) throw conflict();
+      const cursor = (await this.dependencies.entry.journal.readHead(id))?.continuation;
+      if (cursor?.status !== "active" || cursor.continuation_id !== receipt.continuation_id ||
+          cursor.active_decision?.event_id !== receipt.decision_event_id || cursor.conversation || cursor.phase_feedback)
+        return this.publish(id, undefined, {reconcile:false});
+    }
     if(previous?.payload.type==="planning.retry"){
       if(previous.payload.operation_id!==request.operation_id||previous.payload.request_digest!==intentDigest(request))throw conflict();
       return this.publish(id,undefined,{reconcile:false});
@@ -2566,8 +2574,9 @@ export class CreationTaskSessionService {
     await this.finishNativeCompletion(request.task_session_id,signal);
     await this.requireCurrentCreationIntent(await this.required(request.task_session_id));
     const text = `Continue creation: ${canonicalJson(request)}`;
+    let resumeBatch = previous?.payload.type === "source.batch.resume";
     if (previous) {
-      if (previous.payload.type !== "control.notice" || previous.payload.text !== text) throw conflict();
+      if (!resumeBatch && (previous.payload.type !== "control.notice" || previous.payload.text !== text)) throw conflict();
     } else {
       const state = await this.creationDocumentCommand(request);
       const current = await this.required(request.task_session_id);
@@ -2616,12 +2625,35 @@ export class CreationTaskSessionService {
       return this.publish(id, undefined, { reconcile: false });
     }
     if (!previous) {
-      await this.dependencies.entry.controller.recordIntent({task_session_id:request.task_session_id,operation_id:request.operation_id,text,restart_recovery:true});
+      // Resume an interrupted local batch under its original intent. A general
+      // control notice would supersede that intent at every workspace owner.
+      const entry = this.dependencies.entry;
+      const head = await entry.journal.readHead(id);
+      const cursor = head?.continuation;
+      const decision = cursor?.active_decision;
+      if (head && cursor?.status === "active" && !cursor.conversation && !cursor.phase_feedback &&
+          decision?.source_batch && decision.document_revision === request.document_revision) {
+        const current = await this.creationDocumentCommand(request);
+        if (current.session.phase !== "working" || current.session.pending_review ||
+            current.session.current_stage !== decision.stage || head.event_count !== events.length) throw conflict();
+        recoverySignal.throwIfAborted();
+        await checkCreationCommitAdmission(entry.recoveryAdmission());
+        await entry.journal.append(creationJournalEventSchema.parse({
+          schema_version:2, task_session_id:id, event_id:`control_${hash(request.operation_id)}`, sequence:head.event_count,
+          timestamp:this.dependencies.clock.now().toISOString(), document_revision:decision.document_revision, stage:decision.stage,
+          payload:{type:"source.batch.resume", continuation_id:cursor.continuation_id, decision_event_id:decision.event_id,
+            request_event_id:decision.source_batch.request_event_id, request_digest:intentDigest(request)},
+        }),head.revision);
+        resumeBatch = true;
+      } else {
+        await entry.controller.recordIntent({task_session_id:id,operation_id:request.operation_id,text,restart_recovery:true});
+      }
     }
     await reconcilePublishedCreationSourceAdoption(this.dependencies.entry,request.task_session_id,signal??new AbortController().signal);
     await this.acceptCreationProgress(request.task_session_id,accept);
     if (!await this.resumeConfirmed(id,signal)) {
-      const result = await this.runExplicitModelRecovery(id,request.operation_id,{
+      const result = resumeBatch ? await this.schedule(id, () => this.continueCurrent(id,request.operation_id,signal))
+        : await this.runExplicitModelRecovery(id,request.operation_id,{
         event_id:`control_${hash(request.operation_id)}`,type:"control.notice",text,
       },signal);
       if (accept && result?.cause instanceof CreationModelNotDispatchedError) throw result.cause;

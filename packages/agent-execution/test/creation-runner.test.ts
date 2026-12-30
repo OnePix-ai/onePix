@@ -1,3 +1,4 @@
+import { sourceBatchFixture } from "./creation-source-batch-fixture.js";
 import { projectCreationCurrentWork } from "../src/creation-view.js";
 import { CreationContextReads } from "../src/creation-context-reads.js";
 import { artifactRefSchema,requireVideoCreationDocument } from "@onepix/domain";
@@ -994,6 +995,71 @@ it("retains keyed local write uncertainty and reconciles on restart without resu
   expect(writes).toBe(1); expect(lookups).toBe(1);
   expect(s.turns[1]!.observations[0]).toMatchObject({ status: "succeeded", output: { revision: 1 } });
 });
+async function prepareMediaBatch(options: {interrupt?: boolean; badStat?:boolean; revoke?:boolean} = {}) {
+  const {plan, outputs, message}=sourceBatchFixture();
+  const calls:string[]=[];
+  const tools = ["workspace.stat","workspace.import","creation.source.adopt"].map((name, offset):AgentCommandDefinition<unknown,unknown> => ({
+    id:name,version:"1.0.0",description:name,approval:offset?"conditional":"never",
+    idempotency:offset?"keyed":"safe",sideEffect:offset?"local-write":"local-read",
+    inputSchema:z.record(z.string(),z.unknown()),outputSchema:z.json(),
+    execute:async()=>{
+      const index=calls.push(name)-1;
+      if(options.badStat && index===3)return {schema_version:1,sha256:null};
+      return outputs[index];
+    },
+    ...(offset?{lookup:async()=>({status:"unknown" as const,output:null}),reconcile:async()=>({status:"unknown" as const,output:null})}:{}),
+  }));
+  const first=plan.files[0]!;
+  const s=await setup([{schema_version:2,type:"command",assistant_message:message,tool:{id:"workspace.stat",version:"1.0.0"},
+    input:{schema_version:1,operation:"stat",path:first.path,root_id:first.root_id},source_batch:{schema_version:1,files:plan.files}},reply()],undefined,undefined,tools);
+  const append=s.journal.append.bind(s.journal);
+  let interrupted=false;
+  vi.spyOn(s.journal,"append").mockImplementation(async(event,previous)=>{
+    const updated=await append(event,previous);
+    if(event.payload.type==="action.observation"&&calls.length===2&&!interrupted){
+      interrupted=true;
+      if(options.interrupt)throw Error("test_after_import");
+      if(options.revoke)await s.runner.message({task_session_id:id,event_id:"correction",text:"Stop adding references"});
+    }
+    return updated;
+  });
+  return {...s,plan,calls};
+}
+
+it("[agent-perf] source batch uses one decision and one revision for two files, preserving each command",async()=>{
+  const s=await prepareMediaBatch();
+  const result=await s.run("prepare",2,7);
+  expect(result.reason).toBe("reply");
+  expect(s.turns[0]?.source_batch_allowed).toBe(true);
+  expect(s.calls).toEqual(Array(2).fill(["workspace.stat","workspace.import","creation.source.adopt"]).flat());
+  expect(s.turns).toHaveLength(2);
+  expect(s.turns[1]!.document.revision).toBe(1);
+  expect(s.turns[1]!.document.artifacts.slice(-2).map(a=>a.id)).toEqual(s.plan.files.map(f=>f.id));
+  const {head,events}=await s.journal.snapshot(id);
+  expect(head?.continuation).toMatchObject({model_calls:2,tool_calls:7});
+  expect(events.filter(e=>e.payload.type==="application.receipt")).toHaveLength(1);
+  expect(events.filter(e=>e.payload.type==="assistant.response")).toHaveLength(2);
+},90000);
+
+it("source batch resumes after import without a second import or model request",async()=>{
+  const s=await prepareMediaBatch({interrupt:true});
+  expect(await s.run("prepare",2,7)).toMatchObject({reason:"test_after_import"});
+  const resumed=new runnerModule.CreationRunner({...s.dependencies,journal:new FileCreationJournalStore(s.root)});
+  const result=await resumed.run({task_session_id:id,continuation_id:"prepare",model_call_limit:2,tool_call_limit:7,signal:new AbortController().signal});
+  expect(result.reason).toBe("reply");
+  expect(s.turns).toHaveLength(2);
+  expect(s.calls).toEqual(Array(2).fill(["workspace.stat","workspace.import","creation.source.adopt"]).flat());
+  expect((await s.sessions.get(id))!.document.revision).toBe(1);
+},90000);
+
+it.each(["badStat","revoke","budget"] as const)("source batch stops before further effects and preserves the old revision on %s",async mode=>{
+  const s=await prepareMediaBatch({badStat:mode==="badStat",revoke:mode==="revoke"});
+  await s.run("prepare",2,mode==="budget"?6:7);
+  expect(s.calls).toHaveLength(mode==="budget"?0:mode==="badStat"?4:2);
+  expect((await s.sessions.get(id))!.document.revision).toBe(0);
+  expect((await s.journal.readHead(id))?.continuation?.active_request).toBeUndefined();
+},90000);
+
 it("reconciles an incomplete local workspace import under the same operation before continuing",async()=>{
  const selected={id:"workspace.import",version:"1.0.0" as const};
  const input={schema_version:1 as const,root_id:"root_global",operation:"import" as const,path:"video.mp4",expected_sha256:"d".repeat(64)};

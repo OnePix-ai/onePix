@@ -49,6 +49,38 @@ function turn() {
 }
 
 describe("creation decision contract", () => {
+  it("signals source batch eligibility only on an explicitly enabled turn", () => {
+    expect(parseCreationTurn(turn())).not.toHaveProperty("source_batch_allowed");
+    expect(parseCreationTurn({...turn(), source_batch_allowed:true})).toHaveProperty("source_batch_allowed",true);
+    expect(() => parseCreationTurn({...turn(), source_batch_allowed:false})).toThrow();
+    for (const other of [{phase:"awaiting_review"}, {recovery_chat:true,tools:[],remaining_tool_calls:0},
+      {execution_selection:"agent", execution_policy:{schema_version:1,mode:"direct",submitted_input_revision:0}}])
+      expect(() => parseCreationTurn({...turn(),...other,source_batch_allowed:true})).toThrow();
+  });
+  it("binds a source batch to the exact first workspace stat and distinct local artifacts", () => {
+    const files = Array.from({ length: 8 }, (_, i) => ({ root_id: "project_a", path: `素材/参考${i}.png`, id: `image_${i}` }));
+    const source_batch = { schema_version: 1, files };
+    const input = {schema_version:1, operation:"stat", root_id:files[0]!.root_id, path:files[0]!.path};
+    const decision = { schema_version:2, type:"command", assistant_message:"Prepare references",
+      tool:{id:"workspace.stat",version:"1.0.0"}, input, source_batch };
+    expect(parseCreationDecision(decision)).toEqual(decision);
+    const first = files[0]!;
+    const batch = (files: unknown[]) => ({source_batch:{schema_version:1, files}});
+    expect(parseCreationDecision({...decision, ...batch([first])})).toMatchObject(batch([first]));
+    for (const invalid of [
+      batch([]), batch([...files, {...first, path:"ninth.png", id:"ninth"}]),
+      batch([first, {...files[1], path:"not-accepted.GIF"}]),
+      batch([first, {...first, path:"second.png"}]), batch([first, {...first, id:"second"}]),
+      batch([first, {...files[1], root_id:"bad/root"}]), batch([first, {...files[1], path:"../secret"}]),
+      batch([{...first,id:"../not-a-local-id"}]), batch([{...first,id:"x".repeat(129)}]),
+      batch([{...first, expected_sha256:"a".repeat(64)}]),
+      {input:{...input, path:files[1]!.path}}, {input:{...input, root_id:"project_b"}},
+      {input:{...input, extra:true}}, {input:{...input,operation:"import"}}, {input:null},
+      {tool:{...decision.tool,id:"workspace.import"}}, {tool:{...decision.tool,version:"1.0.1"}},
+      {skill_trial:{schema_version:1,trial_id:"trial_123",example_id:"example",check_id:"check",input_digest:"a".repeat(64)}},
+      {source_step:{previous_decision_event_id:"other",index:1}},
+    ]) expect(() => parseCreationDecision({...decision, ...invalid})).toThrow();
+  });
   it("offers explicit planning readiness without making ordinary replies ready", () => {
     const ordinary = { schema_version: 2, type: "reply", assistant_message: "A question", rolling_summary: "" };
     expect(parseCreationDecision(ordinary)).not.toHaveProperty("planning_intent");

@@ -1,4 +1,5 @@
 import {z} from "zod";
+import {sourceBatchSchema} from "@onepix/agent-contracts";
 import {applyCreationEdit,CreationEditError,creationDocumentSchema,precisionEditSchema,type CreationDocumentV2} from "@onepix/domain";
 import {audioBindingsSchema,compileAudioBindings,compileSeriesAudioBindings,seriesAudioBindingsSchema,type AudioSources} from "./creation-audio-bindings.js";
 import {audioGainRangeSchema,canAdjustAudioRange,canReplaceDialogueRange,compileAudioGainRange,compileDialogueRange,dialogueRangeSchema} from "./creation-dialogue-range.js";
@@ -34,7 +35,7 @@ export function canEditTimeline(document:CreationDocumentV2) {
    document.audio_tracks.some(t=>t.role==="source"&&!t.locked&&t.clips.length));
 }
 
-export function creationDocumentProposalSchema(document:CreationDocumentV2,initialWorkKinds:readonly CreationDocumentV2["work_kind"][]=[],sources:AudioSources=new Map()){
+export function creationDocumentProposalSchema(document:CreationDocumentV2,initialWorkKinds:readonly CreationDocumentV2["work_kind"][]=[],sources:AudioSources=new Map(),batchLimit=0){
  const base=partialObject(z.object({...shape(document).shape,id:z.literal(document.id),revision:z.literal(document.revision+1)}));
  const withBindings=!sources.size?base:document.work_kind==="series"
   ?base.extend({bind_audio_sources:seriesAudioBindingsSchema.optional()})
@@ -44,7 +45,18 @@ export function creationDocumentProposalSchema(document:CreationDocumentV2,initi
   :withBindings;
  const withGain=canAdjustAudioRange(document)?withDialogue.extend({adjust_audio_range:audioGainRangeSchema.optional()}):withDialogue;
  const withTimeline=canEditTimeline(document)?withGain.extend({timeline_edit:precisionEditSchema.optional()}):withGain;
- const current=withTimeline.superRefine((proposal,ctx)=>{
+ const withBatch=batchLimit?withTimeline.extend({
+  prepare_sources:sourceBatchSchema.shape.files.max(batchLimit).superRefine((files,ctx)=>{
+   const occupied=new Set(document.artifacts.map(artifact=>artifact.id));
+   for(const [index,file] of files.entries()){
+    if(occupied.has(file.id))ctx.addIssue({code:"custom",path:[index,"id"],message:"Artifact ID already exists"});
+   }
+  }).optional(),
+ }):withTimeline;
+ const current=withBatch.superRefine((proposal,ctx)=>{
+  if(proposal.prepare_sources!==undefined&&Object.keys(proposal).length!==1){
+   ctx.addIssue({code:"custom",path:["prepare_sources"],message:"Submit source preparation alone"});
+  }
   for(const key of ["bind_audio_sources","bind_audio_tracks","replace_dialogue_range","adjust_audio_range","timeline_edit"]){
    if(proposal[key]!==undefined&&Object.keys(proposal).some(field=>!["id","revision","schema_version","work_kind",key].includes(field))){
     ctx.addIssue({code:"custom",path:[key],message:"Submit this edit without other document changes"});

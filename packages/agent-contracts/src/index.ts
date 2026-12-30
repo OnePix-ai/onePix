@@ -232,6 +232,7 @@ export {
 } from "@onepix/domain";
 export {
   MAX_CREATION_COMMANDS,
+  MAX_SOURCE_BATCH_FILES, SOURCE_BATCH_FORMATS, sourceBatchSchema, type CreationSourceBatchV1,
   creationExecutionInputsSchema, type CreationExecutionInputsV1,
   creationAuthoringRecipeSchema, type CreationAuthoringRecipeV1,
   creationTurnSchema,

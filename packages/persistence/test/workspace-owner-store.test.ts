@@ -34,6 +34,35 @@ describe("workspace original owner evidence", () => {
   });
 });
 
+it("[agent-perf] rejects an unstarted import only for its original binding without replacing reserved or completed slots", async () => {
+  const { FileWorkspaceOperationStore } = await import("../src/workspace-owner-store.js");
+  const root = await realpath(await mkdtemp(join(tmpdir(), "onepix-unstarted-import-")));
+  const operation_id = "a".repeat(64), binding_sha256 = "b".repeat(64);
+  const store = new FileWorkspaceOperationStore(root);
+  await expect(store.rejectUnstartedImport(operation_id, binding_sha256)).rejects.toThrow("workspace_import_conflict");
+  const original = await store.create({ schema_version: 2, operation_id, binding_sha256, task_id: "task_01k00000000000000000000000",
+    session_id: "task_session_01k00000000000000000000000", action_id: "action_original", command_sha256: "c".repeat(64),
+    root_id: "root_global", root_identity: "nfi1:windows:0000000000000001:00000000000000000000000000000002", root_revision: 0 });
+  await expect(store.rejectUnstartedImport(operation_id, "e".repeat(64))).rejects.toThrow("workspace_import_conflict");
+  expect(await store.getImport(operation_id)).toBeUndefined();
+  expect(await store.hasPendingImport(operation_id)).toBe(false);
+  const result = await store.rejectUnstartedImport(operation_id, binding_sha256);
+  expect(result).toEqual({ schema_version: 1, operation_id, binding_sha256, status: "conflict", sha256: null, byte_count: 0 });
+  const restarted = new FileWorkspaceOperationStore(root);
+  expect(await restarted.reserveImport(operation_id)).toBe(false);
+  expect(await restarted.getImport(operation_id)).toEqual(result);
+  const other = "d".repeat(64);
+  await store.create({ ...original, operation_id: other });
+  expect(await store.reserveImport(other)).toBe(true);
+  expect(await restarted.rejectUnstartedImport(other, binding_sha256)).toBeUndefined();
+  expect(await store.hasPendingImport(other)).toBe(true);
+  const receipt = { schema_version: 1, operation_id: other, binding_sha256, status: "committed", sha256: "d".repeat(64), byte_count: 5,
+    resource: { schema_version: 1, task_id: original.task_id, id: `res_${"a".repeat(26)}`, digest: "d".repeat(64) }, display_name: "voice.wav" };
+  await store.finishImport(other, receipt);
+  expect(await restarted.rejectUnstartedImport(other, binding_sha256)).toEqual(receipt);
+  expect(await store.getImport(other)).toEqual(receipt);
+});
+
 it("retains import intent across restart and binds the resource result to its original operation", async () => {
   const { FileWorkspaceOperationStore } = await import("../src/workspace-owner-store.js");
   const root = await realpath(await mkdtemp(join(tmpdir(), "onepix-workspace-import-evidence-")));

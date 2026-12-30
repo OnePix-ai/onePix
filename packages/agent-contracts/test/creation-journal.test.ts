@@ -7,6 +7,112 @@ const task = `task_session_${"a".repeat(26)}`;
 const event = (sequence: number, payload: unknown) => creationJournalEventSchema.parse({ schema_version: 2, task_session_id: task, event_id: `event:${sequence}`, sequence, timestamp: "2026-09-07T00:00:00Z", document_revision: 1, stage: "brief", payload });
 const start = event(0, { type: "continuation.start", continuation_id: "run:1", model_call_limit: 2, tool_call_limit: 1 });
 const request = (sequence: number) => event(sequence, { type: "model.request", continuation_id: "run:1", resource_catalog: catalogFixture(4), applied_resources: [creationAppliedResourceProof(sourcePage())] });
+describe("source batch journal", () => {
+  const files = ["first", "second"].map(id => ({id, root_id:"project_a", path:id+".png"}));
+  const run = {continuation_id:"run:1"};
+  const ref = {type:"model.decision", ...run, request_event_id:"event:1"};
+  const base = {schema_version:2,assistant_message:"Prepare"};
+  const command = (id:string, input:unknown) => ({...base,type:"command",tool:{id,version:"1.0.0"},input});
+  const stat = (n:number) => command("workspace.stat",{schema_version:1,operation:"stat",root_id:"project_a",path:files[n]!.path});
+  const first = {...stat(0), source_batch:{schema_version:1,files}};
+  const imported = (n:number) => command("workspace.import",{schema_version:1,operation:"import",root_id:"project_a",path:files[n]!.path,expected_sha256:"a".repeat(64)});
+  const adopt = command("creation.source.adopt",{schema_version:1,import_operation_id:"b".repeat(64)});
+  const revise = {...base,type:"revise_document",document:{
+    schema_version:2, work_kind:"video", id:"demo", revision:2, brief:{title:"Demo",objective:"Draft",language:"en",
+      output:{schema_version:1,width:640,height:360,fps:{numerator:30,denominator:1},duration_frames:90,duration_tolerance_frames:0}},
+    shots:[],artifacts:[],timeline:{clips:[]},audio_tracks:[],resource_bindings:[],
+  }};
+  const open = (tools=7) => reduceCreationJournal(reduceCreationJournal(undefined,
+    event(0,{...start.payload,model_call_limit:1,tool_call_limit:tools,
+      active_time_policy:{schema_version:1,max_active_ms:1000,max_dispatch_ms:100}})),request(1));
+  type Head = ReturnType<typeof open>;
+  const append = (head:Head,payload:unknown) => reduceCreationJournal(head,event(head.event_count,payload));
+  const step = (head:Head,index:number,decision:unknown) => ({...ref,decision,
+    source_step:{previous_decision_event_id:head.continuation!.active_decision!.event_id,index}});
+  const intent = (head:Head) => append(head,{type:"action.intent",...run,
+    decision_event_id:head.continuation!.active_decision!.event_id, operation_id:"op:"+head.event_count});
+  const observe = (head:Head,status="succeeded") => {
+    const action = head.continuation!.active_action!;
+    return append(head,{type:"action.observation",...run, action_event_id:action.event_id,operation_id:action.operation_id,status,output:null});
+  };
+  const close = (head:Head) => append(head,{type:"assistant.response",...run,
+    decision_event_id:head.continuation!.active_decision!.event_id,text:"Done",verified_previews:[]});
+  it("binds an explicit resume to the active source decision without replenishing its budgets", () => {
+    const active = intent(append(open(),{...ref,decision:first}));
+    const resume = {type:"source.batch.resume",...run,request_event_id:"event:1",decision_event_id:"event:2",request_digest:"a".repeat(64)};
+    expect(append(active,resume).continuation).toEqual(active.continuation);
+    expect(()=>append(open(),resume)).toThrow();
+    expect(()=>append(active,{...resume,decision_event_id:"event:1"})).toThrow();
+    expect(()=>append(active,{...resume,request_event_id:"event:0"})).toThrow();
+    expect(()=>reduceCreationJournal(active,{...event(active.event_count,resume),document_revision:2})).toThrow();
+  });
+  it("charges one model call, one tool and time allowance per action, then closes a single revision", () => {
+    let head = open();
+    const decisions = [first,imported(0),adopt,stat(1),imported(1),adopt,revise];
+    for (const [index, decision] of decisions.entries()) {
+      head = append(head, index ? step(head,index,decision) : {...ref,decision});
+      expect(head.continuation!.active_decision!.source_batch).toEqual({request_event_id:"event:1",index,count:2});
+      head = intent(head);
+      const call_event_id = head.continuation!.active_action!.event_id;
+      head = append(head,{type:"execution.time.reserve",...run,call_event_id,kind:"tool",reserved_ms:100});
+      head = append(head,{type:"execution.time.settle",...run,call_event_id,elapsed_ms:5});
+      head = observe(head);
+    }
+    expect(() => append(head,step(head,7,imported(1)))).toThrow();
+    const done = close(head);
+    expect(done.continuation).toMatchObject({model_calls:1,tool_calls:7,execution_time:{charged_ms:35}});
+    expect(done.continuation!.active_decision).toBeUndefined();
+    expect(() => append(done,step(head,7,adopt))).toThrow();
+    expect(() => reduceCreationJournal(done,request(done.event_count))).toThrow();
+  });
+  it("rejects unbound, out-of-order, cross-lane and failed source steps", () => {
+    const initial = open(1);
+    const pending = append(initial,{...ref,decision:first});
+    const next = step(pending,1,imported(0));
+    const active = intent(pending);
+    const failed = observe(active,"failed");
+    const normal = observe(intent(append(initial,{...ref,decision:stat(0)})));
+    for (const head of [initial,pending,active,observe(active,"unknown"),observe(active,"running"),failed,close(failed),normal])
+      expect(() => append(head,next)).toThrow();
+    const head = observe(active);
+    const skill_trial = {schema_version:1,trial_id:"trial_123",example_id:"example",check_id:"check",input_digest:"a".repeat(64)};
+    for (const invalid of [
+      {host_decision:true}, {conversation_id:"nested"}, {continuation_id:"another"}, {request_event_id:"other"},
+      {source_step:{...next.source_step,index:2}}, {source_step:{...next.source_step,previous_decision_event_id:"other"}},
+      {decision:first}, {decision:adopt}, {decision:revise}, {decision:{...imported(0),skill_trial}},
+      {decision:{...imported(0),tool:{id:"workspace.import",version:"1.0.1"}}},
+    ]) expect(() => append(head,{...next,...invalid})).toThrow();
+    const valid = event(head.event_count,next);
+    expect(() => reduceCreationJournal(head,{...valid,document_revision:2})).toThrow();
+    expect(() => reduceCreationJournal(head,{...valid,stage:"script"})).toThrow();
+    const exhausted = append(head,next);
+    expect(() => intent(exhausted)).toThrow();
+  });
+  it("does not turn a maintenance request or a host decision into a batch", () => {
+    const pending = open();
+    expect(() => append(pending,{...ref,decision:first,host_decision:true})).toThrow();
+    const digest = "a".repeat(64), conversation_id = "maintenance";
+    const message = append(reduceCreationJournal(undefined,start),{type:"user.message",text:"Ask about current work"});
+    const nested = append(message,{type:"conversation.start",...run,conversation_id,binding:{
+      message_event_id:"event:1",message_sequence:1,message_digest:digest,state_revision:1,phase:"working",
+      work_digest:digest,scope_digest:digest,review_digest:digest,policy_digest:digest,model_digest:digest,
+    }});
+    const waiting = append(nested,{...request(3).payload,conversation_id});
+    expect(() => append(waiting,{...ref,conversation_id,request_event_id:"event:3",decision:first})).toThrow();
+  });
+  it("requires the exact import, adoption and final revision shapes at each index", () => {
+    const single = {...first,source_batch:{schema_version:1,files:files.slice(0,1)}};
+    const ready = observe(intent(append(open(),{...ref,decision:single})));
+    expect(() => append(ready,step(ready,1,{...imported(0),input:stat(0).input}))).toThrow();
+    const importedHead = observe(intent(append(ready,step(ready,1,imported(0)))));
+    expect(() => append(importedHead,step(importedHead,2,{...adopt,input:{schema_version:1,import_operation_id:"wrong"}}))).toThrow();
+    const adoptedHead = observe(intent(append(importedHead,step(importedHead,2,adopt))));
+    for (const invalid of [stat(1),first,{...revise,execution_mode:"direct"},
+        {...revise,document:{...revise.document,revision:3}}])
+      expect(() => append(adoptedHead,step(adoptedHead,3,invalid))).toThrow();
+    expect(append(adoptedHead,step(adoptedHead,3,revise)).continuation?.active_decision?.type).toBe("revise_document");
+  });
+});
 it("records finite task planning observations without granting a continuation or resetting its quotas",()=>{
  const observation={type:"planning.observation",operation_id:"plan:1",agent_session_id:`agt_${"a".repeat(32)}`,user_message_event_id:"event:1",code:"invalid_model_output",retryable:true,diagnostic:{schema_version:1,stage:"plan_validation",reason:"model_output_schema_mismatch"}};
  let head=reduceCreationJournal(undefined,start);

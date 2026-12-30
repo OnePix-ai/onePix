@@ -5,6 +5,15 @@ import { CreationSessionError } from "@onepix/application";
 
 export type ReviewProposal = (requestId: string, input: ProductionReviewRequest) => Promise<string>;
 
+// The reviewer must see the complete local write, not just its first stat.
+function reviewPayload(decision: CreationDecisionV2) {
+  return JSON.stringify(decision.type === "command" && decision.source_batch ? {
+    operation:"prepare_sources", files:decision.source_batch.files,
+    per_file:["workspace.stat","workspace.import","creation.source.adopt"],
+    on_success:"revise_document", assistant_message:decision.assistant_message,
+  } : decision);
+}
+
 /**
  * Only the host owns the authorization, request id, payload and commit. A tool
  * receives an opaque one-use reference to the decision for this reservation.
@@ -26,7 +35,7 @@ export async function driveConversation(flow: CreationStepFlow, model = "project
         if (step.done || !pending || pending.name !== name || pending.callId !== callId ||
             step.value.id !== pending.request || !args || typeof args !== "object" ||
             !("request" in args) || args.request !== pending.request ||
-            review && (!("proposal" in args) || args.proposal !== JSON.stringify(pending.decision))) {
+            review && (!("proposal" in args) || args.proposal !== reviewPayload(pending.decision))) {
           throw Error("creation_request_mismatch");
         }
         const { decision } = pending;
@@ -51,6 +60,7 @@ export async function driveConversation(flow: CreationStepFlow, model = "project
     names.set(JSON.stringify([tool.id, tool.version]), name);
     register(name, description);
   }
+  register("prepare_sources", "Import and adopt the listed local workspace media, then update this work once");
   register("revise_document", "Apply a versioned change to this work");
   register("submit_review", "Submit the bound artifacts for review");
   register("check_admission", "Check a changed or unrecognized operation against the current policy");
@@ -82,7 +92,7 @@ export async function driveConversation(flow: CreationStepFlow, model = "project
           continue;
         }
         const name = decision.type === "command"
-          ? names.get(JSON.stringify([decision.tool.id, decision.tool.version])) ?? "check_admission"
+          ? decision.source_batch ? "prepare_sources" : names.get(JSON.stringify([decision.tool.id, decision.tool.version])) ?? "check_admission"
           : decision.type;
         const request = step.value.id;
         const callId = correlation ? request + "_" + correlation : request;
@@ -90,7 +100,7 @@ export async function driveConversation(flow: CreationStepFlow, model = "project
         return {
           text: decision.assistant_message,
           calls: [{ name, id: callId, arguments: JSON.stringify({ request,
-            ...(review ? { proposal: JSON.stringify(decision) } : {}) }) }],
+            ...(review ? { proposal: reviewPayload(decision) } : {}) }) }],
         };
       }
       return { text: step.value.status };

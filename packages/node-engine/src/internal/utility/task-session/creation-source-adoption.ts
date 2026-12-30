@@ -143,7 +143,29 @@ export function createCreatorSourceCommands(options:CreationSourceCommandOptions
     if(event.payload.type==="action.intent"&&digest({task_session_id:owned.task_session_id,operation_id:event.payload.operation_id})===input.import_operation_id)sourceAction=event;
    });
    const sourceDecision=sourceAction?.payload.type==="action.intent"?decisions.get(sourceAction.payload.decision_event_id):undefined;
-   if(sourceDecision?.payload.type==="model.decision"&&sourceDecision.payload.decision.type==="command"&&sourceDecision.payload.decision.tool.id==="workspace.import"&&sourceDecision.payload.decision.tool.version==="1.0.0")return undefined;
+   if(sourceDecision?.payload.type==="model.decision"&&sourceDecision.payload.decision.type==="command"&&sourceDecision.payload.decision.tool.id==="workspace.import"&&sourceDecision.payload.decision.tool.version==="1.0.0"){
+    if(!recovering)return undefined;
+    // Both registry lookup and reconciliation enter here. Only the original,
+    // authenticated action can be settled, never an arbitrary missing receipt.
+    const {action,decision,original,task_session_id}=owned;
+    if(task_session_id!==options.taskSessionId||action.payload.type!=="action.intent"||
+       action.payload.decision_event_id!==decision.event_id||decision.payload.type!=="model.decision"||
+       decision.payload.decision.type!=="command"||decision.payload.decision.tool.id!=="creation.source.adopt"||
+       !same(decision.payload.decision.input,input)||!same(owned.request,context.request)||
+       context.request.idempotency_key!==digest({task_session_id,operation_id:action.payload.operation_id}))
+      throw Error("source_adoption_original_conflict");
+    const owners=new FileWorkspaceOwnerStore(root),owner=await owners.get(task_session_id);
+    const originalDigest="original_owner" in original?original.original_owner.identity_digest:original.identity_digest;
+    if(!owner||owner.revoked||owner.original_sha256!==originalDigest||!same(owner.scope,owned.access.task_scope))return undefined;
+    // Publication always follows a durable reservation. Contradictory evidence
+    // (an orphaned manifest entry) or a racing reservation remains uncertain.
+    const prefix=`adopted/${id}.`;
+    if((await artifacts.list(owner.task_id)).some(record=>record.path.toLowerCase().startsWith(prefix)))return undefined;
+    await owned.revalidate();
+    const current=await owners.get(task_session_id);
+    if(!current||!same(current,owner)||await store.get(id,context.signal))return undefined;
+    return {code:"source_adoption_not_started",retryable:true,message:"No source snapshot was reserved or published. Check workspace access and retry adoption with the original committed workspace.import operation_id."};
+   }
    context.signal.throwIfAborted();
    if(await store.get(id,context.signal))return undefined;
    return{code:"source_adoption_workspace_import_required",retryable:true,message:"creation.source.adopt requires the original committed workspace.import operation_id. For browser.download, use its returned media.artifact directly in revise_document; do not pass the download operation_id here."};
